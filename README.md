@@ -196,45 +196,38 @@ An Infisical outage also fails every InfisicalSecret's resync, so an outage of 1
 
 The Agent Vault proxy ([spec 010](https://github.com/jangroth/homekube/blob/main/docs/archive/specs/010-agent-vault-hermes.md)) attaches Hermes's API credentials to its outbound requests, so Hermes only holds a session token. Its proxy, services, bundle and session live in Infisical and are created in the UI. Needs Infisical `>= v0.167.2` (proxy tokens); older servers only issue enrollment tokens, which `infisical/cli >= 0.44.7` can't use.
 
-**1. Infisical UI** (`https://192.168.86.247`, default Agent Vault project; the open-source edition can't create others). Each token is shown once: keep the proxy token's dialog open until step 2 has it in Infisical, and store the session token in the password manager before closing its dialog.
+**1. Infisical UI** (`https://192.168.86.247`, default Agent Vault project; the open-source edition can't create others). Each token is shown once: keep its dialog open until step 2 has it in Infisical. Neither goes in the password manager.
 
 - **Proxy** `homekube`: Advanced Options → traffic policy **Any host**, poll interval `60`. The **proxy token** goes into Infisical (step 2), not the password manager.
 - **Access bundle** `hermes`, with services:
   - `tavily`: host `api.tavily.com`, method `POST`, paths `/search`, `/extract`. Bearer credential: header `Authorization`, prefix `Bearer`, value the real Tavily key.
   - `telegram`: host `api.telegram.org`, methods `GET`, `POST`, no paths, no credential. One substitution on surface **Path** (not Header: the token is in `/bot<token>/…`), placeholder `agent-vault-telegram`, value the real bot token.
-- **Session** on bundle `hermes`, label `hermes`, expiry **Never**. Store the **session token** as "Agent Vault session token (hermes bundle)".
+- **Session** on bundle `hermes`, label `hermes-<YYYY-MM-DD>` so rotations can be told apart, expiry **Never** (the default is 7 days).
 
 **2. Store both tokens.** The proxy token comes from Infisical project `agent-vault` (`applications/wave-03-apps/agent-vault/infisicalsecret.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` to `agent-vault` from its `terraform output identity_ids`. Infisical UI → project `agent-vault` → Production → path `/` → key `INFISICAL_AGENT_VAULT_PROXY_TOKEN`, value the proxy token. It syncs into `agent-vault/agent-vault-proxy-token`, and the proxy restarts within about a minute of a change (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`).
 
-Hermes's session token is still sealed. `read -s` keeps it out of shell history (zsh syntax; bash: `read -s -p "Session token: " ST`).
+Hermes's session goes into Infisical project `hermes`, folder `/agent-vault`, key `HTTPS_PROXY`, which the herminator chart syncs into `hermes/hermes-agent-vault` (herminator README, "Secrets in Infisical (human step)"). The session token is the password half of that URL. `read -s` keeps it out of shell history (zsh syntax; bash: `read -s -p "Session token: " ST`):
 
 ```sh
-seal() { kubeseal --controller-name sealed-secrets --controller-namespace kube-system -o json; }
-
-# The session token is the password half of Hermes's HTTPS_PROXY URL.
 read -s "ST?Session token: "; echo
-kubectl create secret generic hermes-agent-vault -n hermes \
-  --from-literal=HTTPS_PROXY="http://x-agent-vault:${ST}@agent-vault-proxy.agent-vault.svc:17323" \
-  --dry-run=client -o json \
-| seal > /tmp/hermes-agent-vault.json
+printf '%s' "http://x-agent-vault:${ST}@agent-vault-proxy.agent-vault.svc:17323" | pbcopy
 unset ST
 ```
 
+Paste it as `HTTPS_PROXY` in `/agent-vault`, then clear the clipboard: `pbcopy </dev/null`. Hermes restarts with it within about a minute.
+
 The proxy pod doesn't start without `agent-vault-proxy-token`. Once it is Ready, the Proxies page shows `homekube` as connected, with a Certificate Authority fingerprint.
 
-**3. Hermes values.** The herminator chart renders `hermes-agent-vault` itself, so only its ciphertext goes into git, in `applications/wave-03-apps/hermes.yaml` under `agentVault`:
+**3. Hermes's CA.** The proxy's CA goes into `applications/wave-03-apps/hermes.yaml` as `agentVault.caCert`, which also switches the chart's proxy settings on:
 
 ```sh
-jq -r .spec.encryptedData.HTTPS_PROXY /tmp/hermes-agent-vault.json   # → encryptedHttpsProxy
-rm /tmp/hermes-agent-vault.json
-
 kubectl -n agent-vault port-forward deploy/agent-vault-proxy 17323 &
 curl -s http://localhost:17323/_agent-vault/ca | jq -er .certificate > /tmp/agent-vault-ca.pem
 kill %1
 openssl x509 -in /tmp/agent-vault-ca.pem -noout -fingerprint -sha256
 ```
 
-The fingerprint must match the one on the Proxies page (hover for the full value) before the PEM goes into `caCert`; keep it in the comment above `caCert`. Either value changing restarts Hermes.
+The fingerprint must match the one on the Proxies page (hover for the full value) before the PEM goes into `caCert`; keep it in the comment above `caCert`. A changed `caCert` restarts Hermes.
 
 **4. Hermes's `.env`.** Brokered keys are placeholders on the PVC; Hermes treats `dummy`, `placeholder`, `changeme`, `none` and all-`x` values as unset, so use `agent-vault-<service>`:
 
@@ -247,13 +240,13 @@ kubectl -n hermes rollout restart deploy/hermes
 
 Check with a web search from Hermes: the proxy log (`kubectl -n agent-vault logs deploy/agent-vault-proxy`) shows `"decision":"brokered"` for service `tavily`; a Telegram message shows `telegram` lines with `"substituted":["path"]`. Passthrough requests are not logged at info, so a substitution that doesn't fire leaves no trace: Telegram rejects the placeholder and Hermes parks the platform until `hermes gateway restart`.
 
-On a rebuild, re-seal the session from the password manager; the proxy token comes back with Infisical's backup. A new proxy token re-enrolls the proxy and changes its CA, so `caCert` has to be fetched again; a new session only needs `encryptedHttpsProxy` resealed.
+On a rebuild, the proxy token and Hermes's session come back with Infisical's backup. A new proxy token re-enrolls the proxy and changes its CA, so `caCert` has to be fetched again; a new session only needs `HTTPS_PROXY` updated in Infisical.
 
 #### Rotation
 
 - **Brokered key** (e.g. Tavily): edit the credential on the service in bundle `hermes`. The proxy picks it up within one poll interval (60s); Hermes is untouched. If Hermes saw a 401 meanwhile it marks the key exhausted: `kubectl -n hermes exec deploy/hermes -c hermes -- su -s /bin/sh hermes -c 'hermes auth reset tavily'`.
 - **Telegram bot token**: BotFather `/revoke` issues the new token at once and kills the old one; set it as the `telegram` substitution value. Polls in between get 401 and may park Telegram, so restart Hermes if it stops replying.
-- **Session**, make-before-break: create a new session on bundle `hermes`, store its token, reseal (step 2), set `encryptedHttpsProxy` (step 3) and merge. The checksum annotation restarts Hermes. Once a web search shows `brokered`, revoke the old session. A revoked session gets 403 on every proxied request, so revoking first cuts off all of Hermes's web access.
+- **Session**, make-before-break: create a new session on bundle `hermes` and update `HTTPS_PROXY` in Infisical (step 2). Hermes restarts on its own. Once a web search shows `brokered`, revoke the old session. A revoked session gets 403 on every proxied request, so revoking first cuts off all of Hermes's web access.
 - **Proxy token**, make-before-break: create a new token on proxy `homekube` and set it as `INFISICAL_AGENT_VAULT_PROXY_TOKEN` (step 2); the proxy restarts on its own and re-enrolls, so expect a new CA and redo step 3's `caCert` (Hermes fails TLS until it syncs). Once a web search from Hermes shows `brokered`, revoke the old token. A revoked proxy token gets 503 on every request.
 
 #### Verify
