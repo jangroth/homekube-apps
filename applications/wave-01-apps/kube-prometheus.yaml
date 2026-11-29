@@ -36,6 +36,8 @@ spec:
           enabled: true
           admin:
             existingSecret: prometheus-grafana-admin
+          annotations:
+            secrets.infisical.com/auto-reload: "true"
           defaultDashboardsEnabled: true
           defaultDashboardsTimezone: Australia/Sydney
           persistence:
