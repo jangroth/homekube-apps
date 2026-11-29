@@ -636,10 +636,10 @@ Infisical UI → project `coder` → Production → path `/agent-vault-session` 
 
 A workspace delivers work as a PR through the Agent Vault proxy. The Coder template sets:
 
-- `HTTPS_PROXY` from `coder-workspaces/agent-vault-session` (the session token only); `NO_PROXY`/`no_proxy` = `localhost,127.0.0.1,.svc,.cluster.local,192.168.86.248`, so coderd and in-cluster Services (the Aperture egress, plain HTTP) are reached directly. No `HTTP_PROXY`: plain-HTTP destinations aren't proxied.
-- One CA bundle (`/etc/coder-ca/bundle.crt`: system CAs, homekube-ca, Agent Vault's CA from ConfigMap `coder-workspaces/agent-vault-ca`) as `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`.
-- Placeholders, no credential helper: `GH_TOKEN=agent-vault-github`, and git rewrites `https://github.com/` to `https://x-access-token:agent-vault-github@github.com/` (`GIT_CONFIG_*` env, so `.git/config` keeps the plain URL). Agent Vault replaces both with the installation token.
-- Git identity `homekube-agent[bot]` <`359748373+homekube-agent[bot]@users.noreply.github.com`> (`gh api 'users/homekube-agent[bot]' --jq .id`).
+- `HTTPS_PROXY` (and `https_proxy`) from `coder-workspaces/agent-vault-session`, the session token only. `NO_PROXY` exempts localhost, `.svc`, `.cluster.local` and coderd's access URL, so coderd and in-cluster Services (the Aperture egress, plain HTTP) are reached directly. No `HTTP_PROXY`: plain-HTTP destinations aren't proxied.
+- One CA bundle (`/etc/coder-ca/bundle.crt`: system CAs, homekube-ca, Agent Vault's CA from ConfigMap `coder-workspaces/agent-vault-ca`) in every CA variable the image's tools read.
+- Placeholders, no credential helper: `GH_TOKEN=agent-vault-github`, and git rewrites `https://github.com/` to carry the same placeholder (`GIT_CONFIG_*` env, so `.git/config` keeps the plain URL). Agent Vault replaces both with the installation token.
+- Git identity `homekube-agent[bot]` with the bot's noreply email.
 
 The NetworkPolicy on the proxy admits namespaces `hermes` and `coder-workspaces`.
 
@@ -658,22 +658,23 @@ Things to know:
 coder ssh ws1 -- 'cd ~ && rm -rf agent-sandbox && git clone https://github.com/jangroth/agent-sandbox && cd agent-sandbox \
   && git switch -c check/agent-vault && date >check.txt && git add check.txt && git commit -qm "Agent Vault check" \
   && git push -u origin HEAD && gh pr create --fill && gh pr view --json author --jq .author.login'   # app/homekube-agent
-gh pr view check/agent-vault -R jangroth/agent-sandbox --json commits --jq '.commits[].authors[].login'  # homekube-agent[bot]
+gh pr view check/agent-vault -R jangroth/agent-sandbox --json commits --jq '.commits[].authors[].email'  # 359748373+homekube-agent[bot]@…
 
 # Both GitHub services broker
 kubectl -n agent-vault logs deploy/agent-vault-proxy --since=10m \
-  | jq -rc 'select(.decision=="brokered") | .service' | sort -u                                       # github-api, github-git
+  | jq -r 'select(.accessBundle=="coder-workspaces" and .decision=="brokered") | .service' | sort -u  # github-api, github-git
 
 # The default branch refuses the push
 coder ssh ws1 -- 'cd ~/agent-sandbox && git push origin HEAD:main; echo exit=$?'                     # GH013 ruleset, exit=1
 
 # Registries and release downloads through Agent Vault; in-cluster direct
-coder ssh ws1 -- 'curl -s -o /dev/null -w "%{http_code}\n" https://registry.npmjs.org/left-pad'      # 200
-coder ssh ws1 -- 'curl -sL -o /dev/null -w "%{http_code}\n" https://github.com/cli/cli/releases/latest' # 200
+coder ssh ws1 -- 'npm view left-pad version'                                                         # 1.3.0
+coder ssh ws1 -- 'curl -fsSL https://github.com/cli/cli/releases/download/v2.63.0/gh_2.63.0_checksums.txt | wc -l'  # > 0
 coder ssh ws1 -- 'curl -s -o /dev/null -w "%{http_code}\n" http://aperture-egress.aperture-egress.svc/v1/models'  # 200
 
 # No real token in the workspace (ghs_ is the installation-token prefix)
 coder ssh ws1 -- "tr '\0' '\n' </proc/1/environ | grep -c ghs_; grep -rIl ghs_ ~ /tmp 2>/dev/null | wc -l"  # 0, 0
+kubectl -n coder-workspaces logs -l com.coder.workspace.name=ws1 --tail=-1 | grep -c ghs_            # 0
 ```
 
 Afterwards close the check PR and delete its branch: `gh pr close check/agent-vault -R jangroth/agent-sandbox --delete-branch`.

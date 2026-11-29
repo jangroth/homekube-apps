@@ -33,12 +33,21 @@ locals {
   model     = data.coder_parameter.model.value
   # In-cluster and coderd (CODER_ACCESS_URL) bypass Agent Vault.
   no_proxy = "localhost,127.0.0.1,.svc,.cluster.local,192.168.86.248"
-  # Agent Vault overwrites these placeholders with the installation token.
+  # Agent Vault overwrites this placeholder with the installation token.
   gh_placeholder = "agent-vault-github"
-  # gh api users/homekube-agent%5Bbot%5D --jq .id
+  # gh api 'users/homekube-agent[bot]' --jq .id
   bot_name  = "homekube-agent[bot]"
   bot_email = "359748373+homekube-agent[bot]@users.noreply.github.com"
-  git_env = {
+  static_env = {
+    SSL_CERT_FILE           = local.ca_bundle
+    CURL_CA_BUNDLE          = local.ca_bundle
+    NODE_EXTRA_CA_CERTS     = local.ca_bundle
+    REQUESTS_CA_BUNDLE      = local.ca_bundle
+    OPENCODE_CONFIG_CONTENT = local.opencode_config
+    NO_PROXY                = local.no_proxy
+    no_proxy                = local.no_proxy
+    # Plain node ignores HTTPS_PROXY without it; npm and Bun don't need it.
+    NODE_USE_ENV_PROXY  = "1"
     GIT_AUTHOR_NAME     = local.bot_name
     GIT_AUTHOR_EMAIL    = local.bot_email
     GIT_COMMITTER_NAME  = local.bot_name
@@ -181,7 +190,7 @@ resource "kubernetes_pod_v1" "main" {
       }
     }
 
-    # System bundle plus homekube-ca (coderd) and Agent Vault's CA (its decrypted TLS), without root.
+    # System bundle plus homekube-ca (coderd) and Agent Vault's CA, so tools trust both without root.
     init_container {
       name    = "ca-bundle"
       image   = local.image
@@ -231,46 +240,21 @@ resource "kubernetes_pod_v1" "main" {
         name  = "CODER_AGENT_TOKEN"
         value = coder_agent.main.token
       }
-      env {
-        name  = "SSL_CERT_FILE"
-        value = local.ca_bundle
-      }
-      env {
-        name  = "CURL_CA_BUNDLE"
-        value = local.ca_bundle
-      }
-      env {
-        name  = "NODE_EXTRA_CA_CERTS"
-        value = local.ca_bundle
-      }
-      env {
-        name  = "REQUESTS_CA_BUNDLE"
-        value = local.ca_bundle
-      }
-      env {
-        name  = "OPENCODE_CONFIG_CONTENT"
-        value = local.opencode_config
-      }
-      # Session token only; the real GitHub token stays in Agent Vault.
-      env {
-        name = "HTTPS_PROXY"
-        value_from {
-          secret_key_ref {
-            name = "agent-vault-session"
-            key  = "HTTPS_PROXY"
+      # Session token only; the real GitHub token stays in Agent Vault. wget reads only the lower-case name.
+      dynamic "env" {
+        for_each = toset(["HTTPS_PROXY", "https_proxy"])
+        content {
+          name = env.value
+          value_from {
+            secret_key_ref {
+              name = "agent-vault-session"
+              key  = "HTTPS_PROXY"
+            }
           }
         }
       }
-      env {
-        name  = "NO_PROXY"
-        value = local.no_proxy
-      }
-      env {
-        name  = "no_proxy"
-        value = local.no_proxy
-      }
       dynamic "env" {
-        for_each = local.git_env
+        for_each = local.static_env
         content {
           name  = env.key
           value = env.value
