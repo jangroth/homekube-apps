@@ -122,7 +122,7 @@ Grafana's local `admin` account is the break-glass login when Dex is down. Its S
 
 Infisical UI (`https://192.168.86.247`) → project `grafana` → Production → path `/admin`, keys `admin-user` (`admin`) and `admin-password`. Infisical holds the only copy, covered by its daily backup; none goes in the password manager. Infisical doesn't sign in through Dex, so the password stays reachable when Dex is down.
 
-Grafana has no persistent volume: its database is rebuilt on every start, taking the admin password from the Secret. So a change in Infisical takes effect when Grafana restarts, within about a minute (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`); no `grafana cli admin reset-admin-password` is needed.
+Grafana has no persistent volume: every new pod rebuilds its database, taking the admin password from the Secret. So a change in Infisical takes effect when the auto-reload rollout replaces the pod, within about a minute (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`); no `grafana cli admin reset-admin-password` is needed.
 
 #### Rotation
 
@@ -150,7 +150,7 @@ grafana_login "$(kubectl -n observability get secret prometheus-grafana-admin -o
 
 #### Cutover from sealed secrets
 
-One-time, homekube#128 (Grafana admin from Infisical). ArgoCD's prune of the SealedSecret deletes today's Secret; the running Grafana pod keeps its environment, and the rolling restart waits for the new Secret.
+One-time, homekube#128 (Grafana admin from Infisical). ArgoCD's prune of the SealedSecret deletes today's Secret; the running Grafana pod keeps its environment, and the rolling restart waits for the new Secret. Run the steps in one shell: step 5 uses `OLD` from step 2 and `grafana_login` from **Verify**.
 
 1. Enter `admin-user` = `admin` and a new `admin-password` (Rotation) in `/admin`. Nothing reads it before the merge.
 2. Keep the old password in your shell for step 5: `OLD=$(kubectl -n observability get secret prometheus-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)`.
