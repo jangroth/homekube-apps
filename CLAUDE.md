@@ -25,6 +25,8 @@ The root application (`applications/kustomization.yaml`) deploys every manifest 
 | `wave-02-apps` | Identity (Dex) and secret store (Infisical) |
 | `wave-03-apps` | User-facing apps (Homepage, Hermes, Agent Vault proxy, Aperture egress, Coder) |
 
+Exception: Grafana, inside `kube-prometheus` (wave 01), reads its admin Secret from Infisical (wave 02) and stays down until Infisical is filled. Later waves need that app's CRDs and Alertmanager, and waves don't wait on Application health, so it can't deadlock.
+
 `manual/` holds one-off manifests for testing and debugging; ArgoCD doesn't manage it.
 
 ---

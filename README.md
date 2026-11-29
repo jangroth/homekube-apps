@@ -116,6 +116,51 @@ kubectl create secret generic alertmanager-telegram \
 
 ---
 
+### Grafana admin (human step)
+
+Grafana's local `admin` account is the break-glass login when Dex is down. Its Secret `observability/prometheus-grafana-admin` comes from Infisical project `grafana` (`applications/wave-01-apps/prometheus-extras/infisicalsecret.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` to `grafana` from its `terraform output identity_ids`. Grafana syncs in wave 01, before Infisical in wave 02, so on a fresh cluster its pod waits for the Secret until Infisical is up and filled.
+
+Infisical UI (`https://192.168.86.247`) → project `grafana` → Production → path `/admin`, keys `admin-user` (`admin`) and `admin-password`. Infisical holds the only copy, covered by its daily backup; none goes in the password manager. Infisical doesn't sign in through Dex, so the password stays reachable when Dex is down.
+
+Grafana has no persistent volume: every new pod rebuilds its database, taking the admin password from the Secret. So a change in Infisical takes effect when the auto-reload rollout replaces the pod, within about a minute (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`); no `grafana cli admin reset-admin-password` is needed.
+
+#### Rotation
+
+```sh
+openssl rand -hex 24 | pbcopy
+# → paste as admin-password in grafana /admin
+pbcopy </dev/null
+```
+
+#### Verify
+
+The Secret is owned by its InfisicalSecret, and the password in it signs in. The identity's isolation is checked once per Terraform apply, not here (`homekube-main` README, "Infisical configuration (human step)"). If the Secret is missing while its InfisicalSecret reports synced, restart the operator (homekube#132 (deleted Secret not recreated)): `kubectl -n infisical-operator rollout restart deploy/infisical-controller-manager`.
+
+```sh
+kubectl -n observability get infisicalsecret prometheus-grafana-admin -o jsonpath="{.status.conditions[*].status}{'\n'}"   # True True True
+kubectl -n observability get secret prometheus-grafana-admin -o jsonpath="{.metadata.ownerReferences[*].kind}{'\n'}"       # InfisicalSecret only
+kubectl -n observability rollout status deploy/prometheus-grafana
+
+grafana_login() {   # prints the HTTP status for admin:<password>
+  curl -s --cacert <(kubectl -n observability get configmap homekube-ca -o jsonpath='{.data.homekube-ca\.crt}') \
+    -o /dev/null -w '%{http_code}\n' -u "admin:$1" https://192.168.86.243/api/user
+}
+grafana_login "$(kubectl -n observability get secret prometheus-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)"   # 200
+```
+
+#### Cutover from sealed secrets
+
+One-time, homekube#128 (Grafana admin from Infisical). ArgoCD's prune of the SealedSecret deletes today's Secret; the running Grafana pod keeps its environment, and the rolling restart waits for the new Secret. Run the steps in one shell: step 5 uses `OLD` from step 2 and `grafana_login` from **Verify**.
+
+1. Enter `admin-user` = `admin` and a new `admin-password` (Rotation) in `/admin`. Nothing reads it before the merge.
+2. Keep the old password in your shell for step 5: `OLD=$(kubectl -n observability get secret prometheus-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)`.
+3. Merge. Once ArgoCD has synced, restart the operator (homekube#132 (deleted Secret not recreated)).
+4. Run **Verify**.
+5. Check that the old password no longer works, then forget it: `grafana_login "$OLD"` (from **Verify**) returns `401`; `unset OLD`.
+6. Delete any password-manager copy of the old Grafana admin password.
+
+---
+
 ### Homepage widget credentials (human step)
 
 The Homepage dashboard ([spec 007](https://github.com/jangroth/homekube/blob/main/docs/archive/specs/007-homepage-dashboard.md)) authenticates its ArgoCD widget with an API token. The token cannot be pre-generated in source: it is minted by hand and entered in Infisical, and the Infisical operator syncs it into the Secret `homepage-widget-secrets` (`applications/wave-03-apps/homepage/infisicalsecret.yaml`). Homepage's project and machine identity come from `homekube-main`'s `terraform/infisical/` ("Infisical configuration (human step)" in its README). On a cluster rebuild, re-apply that Terraform, then re-mint the token. If Infisical was rebuilt empty rather than restored, the identity is new: set `identityId` in `infisicalsecret.yaml` to its `terraform output identity_ids`.
