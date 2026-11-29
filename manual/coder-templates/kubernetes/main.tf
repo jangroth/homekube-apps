@@ -39,28 +39,26 @@ locals {
   bot_name  = "homekube-agent[bot]"
   bot_email = "359748373+homekube-agent[bot]@users.noreply.github.com"
   static_env = {
-    SSL_CERT_FILE           = local.ca_bundle
     CURL_CA_BUNDLE          = local.ca_bundle
+    GH_NO_UPDATE_NOTIFIER   = "1"
+    GH_PROMPT_DISABLED      = "1"
+    GH_TOKEN                = local.gh_placeholder
+    GIT_AUTHOR_EMAIL        = local.bot_email
+    GIT_AUTHOR_NAME         = local.bot_name
+    GIT_COMMITTER_EMAIL     = local.bot_email
+    GIT_COMMITTER_NAME      = local.bot_name
+    GIT_CONFIG_COUNT        = "1"
+    GIT_CONFIG_KEY_0        = "url.https://x-access-token:${local.gh_placeholder}@github.com/.insteadOf" # applied at request time; .git/config keeps the plain URL
+    GIT_CONFIG_VALUE_0      = "https://github.com/"
+    GIT_SSL_CAINFO          = local.ca_bundle
+    GIT_TERMINAL_PROMPT     = "0"
     NODE_EXTRA_CA_CERTS     = local.ca_bundle
-    REQUESTS_CA_BUNDLE      = local.ca_bundle
-    OPENCODE_CONFIG_CONTENT = local.opencode_config
+    NODE_USE_ENV_PROXY      = "1" # plain node ignores HTTPS_PROXY without it; npm and Bun don't
     NO_PROXY                = local.no_proxy
     no_proxy                = local.no_proxy
-    # Plain node ignores HTTPS_PROXY without it; npm and Bun don't need it.
-    NODE_USE_ENV_PROXY  = "1"
-    GIT_AUTHOR_NAME     = local.bot_name
-    GIT_AUTHOR_EMAIL    = local.bot_email
-    GIT_COMMITTER_NAME  = local.bot_name
-    GIT_COMMITTER_EMAIL = local.bot_email
-    GIT_SSL_CAINFO      = local.ca_bundle
-    GIT_TERMINAL_PROMPT = "0"
-    # Rewritten at request time, so .git/config keeps the plain URL.
-    GIT_CONFIG_COUNT      = "1"
-    GIT_CONFIG_KEY_0      = "url.https://x-access-token:${local.gh_placeholder}@github.com/.insteadOf"
-    GIT_CONFIG_VALUE_0    = "https://github.com/"
-    GH_TOKEN              = local.gh_placeholder
-    GH_PROMPT_DISABLED    = "1"
-    GH_NO_UPDATE_NOTIFIER = "1"
+    OPENCODE_CONFIG_CONTENT = local.opencode_config
+    REQUESTS_CA_BUNDLE      = local.ca_bundle
+    SSL_CERT_FILE           = local.ca_bundle
   }
   # Aperture ignores the key; the egress's tailnet identity authenticates.
   opencode_config = jsonencode({
