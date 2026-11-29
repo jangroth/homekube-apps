@@ -648,6 +648,9 @@ Things to know:
 - Agent Vault's CA is pinned twice, here and in Hermes's `agentVault.caCert` (`hermes.yaml`). It changes when the proxy is re-created in Infisical; update both (fetch it as in [Agent Vault proxy](#agent-vault-proxy-human-step) step 3).
 - A ConfigMap or Secret change reaches a workspace only on restart; the init container builds the bundle at start.
 - The installation token lasts one hour and is minted by hand until the minter of [Spec: Hermes drives Coder](https://github.com/jangroth/homekube/issues/115) lands.
+- `git remote get-url` prints the rewritten URL with the placeholder; `.git/config` holds the plain one.
+- The proxy doesn't log passthrough requests at info, so registry traffic shows only in its TLS issuer (`CN=Infisical Agent Vault Proxy`).
+- The image has no Node.js, so npm isn't available yet; `NODE_EXTRA_CA_CERTS` and `NODE_USE_ENV_PROXY` are already set for when it is.
 
 **1. After merge.** ArgoCD syncs the ConfigMap and NetworkPolicy. Mint a token ([GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5) and set it as `GH_TOKEN_AGENT_SANDBOX` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) Rotation). Push the template as in [Coder](#coder-human-step) step 3 and update the workspace (`coder update <workspace>`).
 
@@ -668,7 +671,8 @@ kubectl -n agent-vault logs deploy/agent-vault-proxy --since=10m \
 coder ssh ws1 -- 'cd ~/agent-sandbox && git push origin HEAD:main; echo exit=$?'                     # GH013 ruleset, exit=1
 
 # Registries and release downloads through Agent Vault; in-cluster direct
-coder ssh ws1 -- 'npm view left-pad version'                                                         # 1.3.0
+coder ssh ws1 -- 'for u in https://registry.npmjs.org/left-pad https://pypi.org/simple/requests/; do
+  curl -sv -o /dev/null -w "%{http_code}\n" $u 2>&1 | grep -E "issuer:|^[0-9]{3}$"; done'             # Infisical Agent Vault Proxy, 200 (each)
 coder ssh ws1 -- 'curl -fsSL https://github.com/cli/cli/releases/download/v2.63.0/gh_2.63.0_checksums.txt | wc -l'  # > 0
 coder ssh ws1 -- 'curl -s -o /dev/null -w "%{http_code}\n" http://aperture-egress.aperture-egress.svc/v1/models'  # 200
 
