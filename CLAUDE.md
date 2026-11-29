@@ -12,6 +12,8 @@ See parent `CLAUDE.md` (one level up) for cluster topology and working conventio
 
 ArgoCD syncs `main` on push, so `main` is the live cluster: every change, one-line bumps included, takes a PR.
 
+The `Lint` workflow (`.github/workflows/lint.yml`) runs yamllint (`.yamllint`) and kubeconform over `applications/` on every PR and push to `main`.
+
 ---
 
 ## Waves
