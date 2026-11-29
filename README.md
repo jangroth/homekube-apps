@@ -632,6 +632,54 @@ Infisical UI → project `coder` → Production → path `/agent-vault-session` 
 
 ---
 
+### GitHub from a workspace (human step)
+
+A workspace delivers work as a PR through the Agent Vault proxy. The Coder template sets:
+
+- `HTTPS_PROXY` from `coder-workspaces/agent-vault-session` (the session token only); `NO_PROXY`/`no_proxy` = `localhost,127.0.0.1,.svc,.cluster.local,192.168.86.248`, so coderd and in-cluster Services (the Aperture egress, plain HTTP) are reached directly. No `HTTP_PROXY`: plain-HTTP destinations aren't proxied.
+- One CA bundle (`/etc/coder-ca/bundle.crt`: system CAs, homekube-ca, Agent Vault's CA from ConfigMap `coder-workspaces/agent-vault-ca`) as `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`.
+- Placeholders, no credential helper: `GH_TOKEN=agent-vault-github`, and git rewrites `https://github.com/` to `https://x-access-token:agent-vault-github@github.com/` (`GIT_CONFIG_*` env, so `.git/config` keeps the plain URL). Agent Vault replaces both with the installation token.
+- Git identity `homekube-agent[bot]` <`359748373+homekube-agent[bot]@users.noreply.github.com`> (`gh api 'users/homekube-agent[bot]' --jq .id`).
+
+The NetworkPolicy on the proxy admits namespaces `hermes` and `coder-workspaces`.
+
+Things to know:
+
+- Agent Vault's CA is pinned twice, here and in Hermes's `agentVault.caCert` (`hermes.yaml`). It changes when the proxy is re-created in Infisical; update both (fetch it as in [Agent Vault proxy](#agent-vault-proxy-human-step) step 3).
+- A ConfigMap or Secret change reaches a workspace only on restart; the init container builds the bundle at start.
+- The installation token lasts one hour and is minted by hand until the minter of [Spec: Hermes drives Coder](https://github.com/jangroth/homekube/issues/115) lands.
+
+**1. After merge.** ArgoCD syncs the ConfigMap and NetworkPolicy. Mint a token ([GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5) and set it as `GH_TOKEN_AGENT_SANDBOX` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) Rotation). Push the template as in [Coder](#coder-human-step) step 3 and update the workspace (`coder update <workspace>`).
+
+**2. Checks** (`ws1` is any workspace on the new template version):
+
+```sh
+# Clone, branch push, PR as the bot
+coder ssh ws1 -- 'cd ~ && rm -rf agent-sandbox && git clone https://github.com/jangroth/agent-sandbox && cd agent-sandbox \
+  && git switch -c check/agent-vault && date >check.txt && git add check.txt && git commit -qm "Agent Vault check" \
+  && git push -u origin HEAD && gh pr create --fill && gh pr view --json author --jq .author.login'   # app/homekube-agent
+gh pr view check/agent-vault -R jangroth/agent-sandbox --json commits --jq '.commits[].authors[].login'  # homekube-agent[bot]
+
+# Both GitHub services broker
+kubectl -n agent-vault logs deploy/agent-vault-proxy --since=10m \
+  | jq -rc 'select(.decision=="brokered") | .service' | sort -u                                       # github-api, github-git
+
+# The default branch refuses the push
+coder ssh ws1 -- 'cd ~/agent-sandbox && git push origin HEAD:main; echo exit=$?'                     # GH013 ruleset, exit=1
+
+# Registries and release downloads through Agent Vault; in-cluster direct
+coder ssh ws1 -- 'curl -s -o /dev/null -w "%{http_code}\n" https://registry.npmjs.org/left-pad'      # 200
+coder ssh ws1 -- 'curl -sL -o /dev/null -w "%{http_code}\n" https://github.com/cli/cli/releases/latest' # 200
+coder ssh ws1 -- 'curl -s -o /dev/null -w "%{http_code}\n" http://aperture-egress.aperture-egress.svc/v1/models'  # 200
+
+# No real token in the workspace (ghs_ is the installation-token prefix)
+coder ssh ws1 -- "tr '\0' '\n' </proc/1/environ | grep -c ghs_; grep -rIl ghs_ ~ /tmp 2>/dev/null | wc -l"  # 0, 0
+```
+
+Afterwards close the check PR and delete its branch: `gh pr close check/agent-vault -R jangroth/agent-sandbox --delete-branch`.
+
+---
+
 ### Renovate PAT (human step)
 
 `.github/workflows/renovate.yml` needs a `RENOVATE_TOKEN` repo secret to open PRs — not creatable by automation.

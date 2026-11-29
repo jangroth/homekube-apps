@@ -1,0 +1,21 @@
+# Agent Vault proxy CA, same PEM as Hermes's agentVault.caCert in hermes.yaml; changes when the proxy is re-created.
+# SHA256 66:D6:6B:70:2E:CD:73:09:9E:5F:E9:BD:58:E8:F0:94:20:1F:7F:5B:43:5E:06:BC:77:C5:5E:1F:82:98:4F:5E
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-vault-ca
+  namespace: coder-workspaces
+data:
+  agent-vault-ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    MIIBlDCCATmgAwIBAgIUYUIG8dgiRVeMKFkFnriU5zY9EyswCgYIKoZIzj0EAwIw
+    JjEkMCIGA1UEAxMbSW5maXNpY2FsIEFnZW50IFZhdWx0IFByb3h5MB4XDTI2MTEy
+    ODA1NTc1N1oXDTM2MTEyODA2MDE1N1owJjEkMCIGA1UEAxMbSW5maXNpY2FsIEFn
+    ZW50IFZhdWx0IFByb3h5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5WKndgV0
+    Qfucw83A2vbxB2Mx8oZPGNNE06B6aZB80WL6nqeLqJtOkyrBn+pmc6Jadqm3SLFR
+    FftB44nvtfFeM6NFMEMwDgYDVR0PAQH/BAQDAgEGMBIGA1UdEwEB/wQIMAYBAf8C
+    AQAwHQYDVR0OBBYEFPH37buqniRd+jMAGlvO3MJcFcU1MAoGCCqGSM49BAMCA0kA
+    MEYCIQDIFD5AkBkC+49j7b265vJkYrzIQSWndkWeMJhFA/YohgIhAIWALtKTRNcx
+    hJnl4l5cysl/mTF7NX3jec3vI2PHgs7v
+    -----END CERTIFICATE-----

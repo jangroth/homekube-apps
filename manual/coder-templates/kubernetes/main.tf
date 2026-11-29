@@ -31,6 +31,28 @@ locals {
   }
   ca_bundle = "/etc/coder-ca/bundle.crt"
   model     = data.coder_parameter.model.value
+  # In-cluster and coderd (CODER_ACCESS_URL) bypass Agent Vault.
+  no_proxy = "localhost,127.0.0.1,.svc,.cluster.local,192.168.86.248"
+  # Agent Vault overwrites these placeholders with the installation token.
+  gh_placeholder = "agent-vault-github"
+  # gh api users/homekube-agent%5Bbot%5D --jq .id
+  bot_name  = "homekube-agent[bot]"
+  bot_email = "359748373+homekube-agent[bot]@users.noreply.github.com"
+  git_env = {
+    GIT_AUTHOR_NAME     = local.bot_name
+    GIT_AUTHOR_EMAIL    = local.bot_email
+    GIT_COMMITTER_NAME  = local.bot_name
+    GIT_COMMITTER_EMAIL = local.bot_email
+    GIT_SSL_CAINFO      = local.ca_bundle
+    GIT_TERMINAL_PROMPT = "0"
+    # Rewritten at request time, so .git/config keeps the plain URL.
+    GIT_CONFIG_COUNT      = "1"
+    GIT_CONFIG_KEY_0      = "url.https://x-access-token:${local.gh_placeholder}@github.com/.insteadOf"
+    GIT_CONFIG_VALUE_0    = "https://github.com/"
+    GH_TOKEN              = local.gh_placeholder
+    GH_PROMPT_DISABLED    = "1"
+    GH_NO_UPDATE_NOTIFIER = "1"
+  }
   # Aperture ignores the key; the egress's tailnet identity authenticates.
   opencode_config = jsonencode({
     model = "aperture/${local.model}"
@@ -159,11 +181,11 @@ resource "kubernetes_pod_v1" "main" {
       }
     }
 
-    # System bundle plus homekube-ca, so curl and the agent trust coderd without root.
+    # System bundle plus homekube-ca (coderd) and Agent Vault's CA (its decrypted TLS), without root.
     init_container {
       name    = "ca-bundle"
       image   = local.image
-      command = ["sh", "-c", "cat /etc/ssl/certs/ca-certificates.crt /etc/homekube-ca/homekube-ca.crt > ${local.ca_bundle}"]
+      command = ["sh", "-c", "cat /etc/ssl/certs/ca-certificates.crt /etc/homekube-ca/homekube-ca.crt /etc/agent-vault-ca/agent-vault-ca.crt > ${local.ca_bundle}"]
       security_context {
         allow_privilege_escalation = false
         run_as_non_root            = true
@@ -185,6 +207,11 @@ resource "kubernetes_pod_v1" "main" {
       volume_mount {
         name       = "homekube-ca"
         mount_path = "/etc/homekube-ca"
+        read_only  = true
+      }
+      volume_mount {
+        name       = "agent-vault-ca"
+        mount_path = "/etc/agent-vault-ca"
         read_only  = true
       }
     }
@@ -213,8 +240,41 @@ resource "kubernetes_pod_v1" "main" {
         value = local.ca_bundle
       }
       env {
+        name  = "NODE_EXTRA_CA_CERTS"
+        value = local.ca_bundle
+      }
+      env {
+        name  = "REQUESTS_CA_BUNDLE"
+        value = local.ca_bundle
+      }
+      env {
         name  = "OPENCODE_CONFIG_CONTENT"
         value = local.opencode_config
+      }
+      # Session token only; the real GitHub token stays in Agent Vault.
+      env {
+        name = "HTTPS_PROXY"
+        value_from {
+          secret_key_ref {
+            name = "agent-vault-session"
+            key  = "HTTPS_PROXY"
+          }
+        }
+      }
+      env {
+        name  = "NO_PROXY"
+        value = local.no_proxy
+      }
+      env {
+        name  = "no_proxy"
+        value = local.no_proxy
+      }
+      dynamic "env" {
+        for_each = local.git_env
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
 
       resources {
@@ -253,6 +313,12 @@ resource "kubernetes_pod_v1" "main" {
       name = "homekube-ca"
       config_map {
         name = "homekube-ca"
+      }
+    }
+    volume {
+      name = "agent-vault-ca"
+      config_map {
+        name = "agent-vault-ca"
       }
     }
   }
