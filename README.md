@@ -14,9 +14,9 @@ The full component/version/access table lives in the top-level [`homekube` READM
 
 > ArgoCD itself is installed via Ansible (`homekube-main`), not managed here.
 
-### Dex Google OAuth client (human step)
+### Dex (human step)
 
-Cap-9 (Identity & SSO) uses Google as the upstream identity provider via Dex. Complete these steps before deploying the `dex` ArgoCD Application.
+Cap-9 (Identity & SSO) uses Google as the upstream identity provider via Dex. Dex is the sign-in for Grafana, ArgoCD and Coder, so a broken Dex Secret locks all three out of SSO; each keeps a local break-glass login.
 
 **1. Enable Tailscale HTTPS on pi0** (one-time, gives Dex a publicly trusted cert via Let's Encrypt):
 
@@ -25,26 +25,22 @@ ssh homekube@pi0
 tailscale cert pi0.taild13083.ts.net   # issues the cert, stored in /var/lib/tailscale/certs/
 ```
 
-**2. Create the Google OAuth2 client** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials):
+**2. Create the Google OAuth2 client** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) (one-time; rotation adds a secret to the same client):
 - Application type: **Web application**
 - Name: `homekube-dex`
 - Authorized redirect URIs: `https://pi0.taild13083.ts.net/dex/callback`
-- Note the **Client ID** and **Client Secret**
+- Keep the dialog with the **Client ID** and **Client Secret** open until step 3 has them in Infisical; they go in no password manager.
 
-**3. Seal the credentials:**
+**3. Secrets in Infisical.** Dex's two Secrets come from Infisical project `dex-idp` (`applications/wave-02-apps/dex-extras/infisicalsecrets.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` in both InfisicalSecrets to `dex-idp` from its `terraform output identity_ids`. Dex syncs in the same wave as Infisical, so on a fresh cluster its pod waits for its Secrets until Infisical is up and filled.
 
-```sh
-kubectl create secret generic dex-google-oauth \
-  --from-literal=clientID=<GOOGLE_CLIENT_ID> \
-  --from-literal=clientSecret=<GOOGLE_CLIENT_SECRET> \
-  --namespace dex \
-  --dry-run=client -o yaml | \
-  kubeseal \
-    --controller-name sealed-secrets \
-    --controller-namespace kube-system \
-    --namespace dex \
-  > applications/wave-02-apps/dex-extras/dex-google-oauth.yaml
-```
+Infisical UI (`https://192.168.86.247`) → project `dex-idp` → Production, one folder per Secret:
+
+| Path | Keys | Synced into |
+|------|------|-------------|
+| `/google-oauth` | `clientID`, `clientSecret` (step 2) | `dex/dex-google-oauth` |
+| `/coder-client` | `CODER_CLIENT_SECRET` (= Coder's `CODER_OIDC_CLIENT_SECRET`) | `dex/dex-coder-client` |
+
+Dex restarts within about a minute of a change (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`). Infisical holds the only copy of these values, covered by its daily backup. On a rebuild with an empty Infisical, add a new Google client secret (rotation below) and generate a new Coder client secret ([Coder](#coder-human-step) step 1).
 
 **4. After Dex is deployed**, configure `tailscale serve` on pi0 to proxy HTTPS → Dex LB VIP:
 
@@ -55,6 +51,42 @@ sudo tailscale serve --bg --https=443 http://192.168.86.244:5556
 ```
 
 **5. Approve the Tailscale route** if prompted in the [Tailscale admin console](https://login.tailscale.com/admin).
+
+#### Rotation
+
+- **Google client secret**, make-before-break: Google Cloud Console → Credentials → `homekube-dex` → **Add secret**. Enter it as `clientSecret` in `/google-oauth` (the client ID stays). Once Dex has restarted, sign in through Dex (Verify), then **Disable** and **Delete** the old secret in the console.
+- **Coder client secret**: the same value lives in Dex's `/coder-client` and Coder's `/coder`, and Coder's sign-in fails while they differ. Generate one value, save it in Dex's folder, wait for Dex to restart, then save it in Coder's:
+
+```sh
+openssl rand -hex 32 | pbcopy
+# → paste as CODER_CLIENT_SECRET in dex-idp /coder-client, then as CODER_OIDC_CLIENT_SECRET in coder /coder
+pbcopy </dev/null
+```
+
+#### Verify
+
+The Secrets are owned by their InfisicalSecrets, and sign-in through Dex works for each client. The identity's isolation is checked once per Terraform apply, not here (`homekube-main` README, "Infisical configuration (human step)"). If a Secret is missing while its InfisicalSecret reports synced, restart the operator (homekube#132 (deleted Secret not recreated)): `kubectl -n infisical-operator rollout restart deploy/infisical-controller-manager`.
+
+```sh
+for s in dex-google-oauth dex-coder-client; do
+  kubectl -n dex get infisicalsecret $s -o jsonpath="$s: {.status.conditions[*].status}{'\n'}"     # True True True
+  kubectl -n dex get secret $s -o jsonpath="$s: {.metadata.ownerReferences[*].kind}{'\n'}"         # InfisicalSecret only
+done
+kubectl -n dex rollout status deploy/dex
+```
+
+Then sign in with Dex, in a private window, to Grafana (`https://192.168.86.243`), ArgoCD (`https://192.168.86.241`) and Coder (`https://192.168.86.248`).
+
+#### Cutover from sealed secrets
+
+One-time, homekube#127 (Dex's secrets from Infisical). ArgoCD's prune of the SealedSecrets deletes today's Secrets; the running Dex pod keeps its environment, and the rolling restart waits for the new Secrets. Infisical must be filled before the merge, and step 3 follows straight away: a Dex pod rescheduled before the Secrets exist fails to start, taking down sign-in for all three clients.
+
+1. Add a new Google client secret (Rotation) and enter `clientID` (unchanged; copy it from the console) and the new `clientSecret` in `/google-oauth`. Keep the old secret enabled.
+2. Generate the new Coder client secret (Rotation) and save it in Dex's `/coder-client` only. Nothing reads it before the merge.
+3. Merge. Coder's sign-in fails from Dex's restart until step 4. Once ArgoCD has synced, restart the operator (homekube#132 (deleted Secret not recreated)) and wait for `kubectl -n dex rollout status deploy/dex`.
+4. Save the same value as `CODER_OIDC_CLIENT_SECRET` in Coder's `/coder`; Coder restarts within about a minute.
+5. Run **Verify**, including all three sign-ins.
+6. Disable and delete the old Google client secret in the console, and delete any password-manager copy of the old Google client.
 
 ---
 
@@ -275,7 +307,7 @@ One-time, homekube#124 (Agent Vault's proxy token from Infisical). ArgoCD's prun
 
 Coder ([spec 011](https://github.com/jangroth/homekube/blob/main/docs/archive/specs/011-coder-install.md)) needs bootstrap secrets, two owner accounts, its template pushed by hand, and a backup before every version bump.
 
-**1. Secrets.** Coder's three Secrets come from Infisical project `coder` (`applications/wave-03-apps/coder-extras/infisicalsecrets.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` in all three InfisicalSecrets to `coder` from its `terraform output identity_ids`. The Dex client secret is in both Coder's and Dex's Secrets; Dex's copy is still sealed, so it only changes together with Dex's.
+**1. Secrets.** Coder's three Secrets come from Infisical project `coder` (`applications/wave-03-apps/coder-extras/infisicalsecrets.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` in all three InfisicalSecrets to `coder` from its `terraform output identity_ids`. The Dex client secret is in both Coder's and Dex's projects; it changes as [Dex](#dex-human-step) Rotation describes.
 
 Infisical UI (`https://192.168.86.247`) → project `coder` → Production, one folder per Secret:
 
@@ -287,9 +319,9 @@ Infisical UI (`https://192.168.86.247`) → project `coder` → Production, one 
 
 Coder and Postgres restart within about a minute of a change (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`). Postgres reads `POSTGRES_PASSWORD` only when it initialises an empty volume; on an existing volume, the password changes with `ALTER USER` (rotation below). A volume restored from backup keeps the backup's password: if Infisical's differs, `ALTER USER` to Infisical's value.
 
-Infisical holds the only copy of these values, covered by its daily backup; none goes in the password manager. Each can be regenerated: the Postgres password with `ALTER USER` (local connections in the pod are trusted), the OIDC secret with a Dex reseal, the session with a new one.
+Infisical holds the only copy of these values, covered by its daily backup; none goes in the password manager. Each can be regenerated: the Postgres password with `ALTER USER` (local connections in the pod are trusted), the OIDC secret as Dex's Rotation describes, the session with a new one.
 
-**Rebuild** (empty volume). Generate, fill the three folders, and reseal Dex's copy:
+**Rebuild** (empty volume). Generate, fill the three folders, and enter the OIDC secret in Dex's `/coder-client` too:
 
 ```sh
 PGPW=$(openssl rand -hex 24); OIDC=$(openssl rand -hex 32)
@@ -300,17 +332,10 @@ POSTGRES_PASSWORD=$PGPW
 POSTGRES_DB=coder
 CODER_PG_CONNECTION_URL=postgres://coder:$PGPW@postgres.coder.svc.cluster.local:5432/coder?sslmode=disable
 CODER_OIDC_CLIENT_SECRET=$OIDC"
-# → enter in Infisical /coder and /postgres; clear the terminal afterwards
-
-seal() { kubeseal --controller-name sealed-secrets --controller-namespace kube-system -o json; }
-kubectl create secret generic dex-coder-client -n dex --dry-run=client -o json \
-  --from-literal=CODER_CLIENT_SECRET="$OIDC" \
-| seal > applications/wave-02-apps/dex-extras/dex-coder-client.yaml
+# → enter in Infisical coder /coder and /postgres, and CODER_CLIENT_SECRET=$OIDC in dex-idp /coder-client; clear the terminal afterwards
 
 unset PGPW OIDC
 ```
-
-Dex reads `dex-coder-client` through `envFrom` and doesn't restart when it changes. After resealing it, run `kubectl -n dex rollout restart deploy/dex`.
 
 **Rotate the Postgres password.** The OIDC secret stays. Enter the new values in Infisical, change the password in the database, then save `POSTGRES_PASSWORD` and `CODER_PG_CONNECTION_URL` in Infisical straight away. Coder's open connections survive until it restarts with the new URL.
 
@@ -335,7 +360,7 @@ done
 
 Then sign in with Dex and run the template smoke test (step 3).
 
-**Cutover from sealed secrets** (one-time, homekube#123 (Coder's secrets from Infisical)). Every value is new except the OIDC secret, which changes with Dex's in homekube#127 (Dex's secrets from Infisical). ArgoCD's prune of the SealedSecrets deletes today's Secrets, so Infisical must be filled before the merge.
+**Cutover from sealed secrets** (one-time, homekube#123 (Coder's secrets from Infisical)). Every value is new except the OIDC secret, which changed with Dex's in homekube#127 (Dex's secrets from Infisical). ArgoCD's prune of the SealedSecrets deletes today's Secrets, so Infisical must be filled before the merge.
 
 1. Create a new Agent Vault session and enter its `HTTPS_PROXY` in `/agent-vault-session` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) steps 1 and 2). Keep the old session.
 2. Copy the current OIDC secret into `/coder` as `CODER_OIDC_CLIENT_SECRET`: `kubectl -n coder get secret coder-secrets -o jsonpath='{.data.CODER_OIDC_CLIENT_SECRET}' | base64 -d | pbcopy`, then `pbcopy </dev/null`.
