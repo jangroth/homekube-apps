@@ -58,8 +58,9 @@ sudo tailscale serve --bg --https=443 http://192.168.86.244:5556
 - **Coder client secret**: the same value lives in Dex's `/coder-client` and Coder's `/coder`, and Coder's sign-in fails while they differ. Generate one value, save it in Dex's folder, wait for Dex to restart, then save it in Coder's:
 
 ```sh
-openssl rand -hex 32 | tee >(pbcopy) >/dev/null
-# → paste as CODER_CLIENT_SECRET in dex-idp /coder-client, then as CODER_OIDC_CLIENT_SECRET in coder /coder; then pbcopy </dev/null
+openssl rand -hex 32 | pbcopy
+# → paste as CODER_CLIENT_SECRET in dex-idp /coder-client, then as CODER_OIDC_CLIENT_SECRET in coder /coder
+pbcopy </dev/null
 ```
 
 #### Verify
@@ -78,14 +79,14 @@ Then sign in with Dex, in a private window, to Grafana (`https://192.168.86.243`
 
 #### Cutover from sealed secrets
 
-One-time, homekube#127 (Dex's secrets from Infisical). ArgoCD's prune of the SealedSecrets deletes today's Secrets; the running Dex pod keeps its environment, and the rolling restart waits for the new Secrets, so sign-in stays up as long as Infisical is filled before the merge.
+One-time, homekube#127 (Dex's secrets from Infisical). ArgoCD's prune of the SealedSecrets deletes today's Secrets; the running Dex pod keeps its environment, and the rolling restart waits for the new Secrets. Infisical must be filled before the merge, and step 3 follows straight away: a Dex pod rescheduled before the Secrets exist fails to start, taking down sign-in for all three clients.
 
 1. Add a new Google client secret (Rotation) and enter `clientID` (unchanged; copy it from the console) and the new `clientSecret` in `/google-oauth`. Keep the old secret enabled.
 2. Generate the new Coder client secret (Rotation) and save it in Dex's `/coder-client` only. Nothing reads it before the merge.
-3. Merge. Once ArgoCD has synced, restart the operator (homekube#132 (deleted Secret not recreated)) and wait for `kubectl -n dex rollout status deploy/dex`.
+3. Merge. Coder's sign-in fails from Dex's restart until step 4. Once ArgoCD has synced, restart the operator (homekube#132 (deleted Secret not recreated)) and wait for `kubectl -n dex rollout status deploy/dex`.
 4. Save the same value as `CODER_OIDC_CLIENT_SECRET` in Coder's `/coder`; Coder restarts within about a minute.
 5. Run **Verify**, including all three sign-ins.
-6. Disable and delete the old Google client secret in the console.
+6. Disable and delete the old Google client secret in the console, and delete any password-manager copy of the old Google client.
 
 ---
 
