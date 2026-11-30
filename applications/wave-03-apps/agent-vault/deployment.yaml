@@ -35,7 +35,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: proxy
-          image: infisical/cli:0.45.14
+          image: infisical/cli:0.45.15
           imagePullPolicy: IfNotPresent
           args:
             - agent-vault
