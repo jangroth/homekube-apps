@@ -712,35 +712,38 @@ Things to know:
 ```sh
 # The earlier checks still pass: the Verify and Checks blocks of
 # "Aperture egress Tailscale key", "OpenCode through the Aperture egress" and "GitHub from a workspace".
+# Token refresh has no checks yet: it moved to the minter of homekube#115 (Hermes drives Coder).
 
-# DNS, coder ssh (this command), web terminal (open it in the UI and run `echo ok`)
+# DNS and coder ssh (this command) work
 coder ssh ws1 -- 'getent hosts github.com >/dev/null; echo dns=$?'                                     # dns=0
+# UI: workspace → Terminal → `echo ok`                                                                # ok
 
 # Direct egress fails
 coder ssh ws1 -- 'curl --noproxy "*" -m 5 -s -o /dev/null -w "%{http_code}\n" https://github.com; echo exit=$?'   # 000, exit=28
-coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy GIT_HTTP_LOW_SPEED_TIME=5 timeout 15 \
-  git clone -q https://github.com/jangroth/agent-sandbox /tmp/direct; echo exit=$?'                  # non-zero
+coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy timeout 15 \
+  git clone -q https://github.com/jangroth/agent-sandbox /tmp/direct; echo exit=$?'                  # exit=124
 coder ssh ws1 -- 'curl -m 5 -sk -o /dev/null -w "%{http_code}\n" https://kubernetes.default.svc; echo exit=$?'  # 000, exit=28
 ```
 
-Revoking a session cuts a workspace off from GitHub. To check it without revoking the shared session, use a throwaway one: Infisical UI → Agent Vault → Create Session on bundle `coder-workspaces` (as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 1), label `revoke-check`, expiry 1 hour.
+Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. To check it without cutting off every workspace, use a throwaway session on the same bundle: Infisical UI → Agent Vault → Create Session on bundle `coder-workspaces` (as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 1), label `revoke-check`, expiry 1 hour. The token goes over stdin, so it doesn't show up in `ps`.
 
 ```sh
 read -s "ST?Throwaway session token: "; echo
-P="http://x-agent-vault:${ST}@agent-vault-proxy.agent-vault.svc:17323"; unset ST
-coder ssh ws1 -- "HTTPS_PROXY='$P' git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=\$?"  # exit=0
+check() { printf '%s\n' "$ST" | coder ssh ws1 -- 'read -r T; HTTPS_PROXY="http://x-agent-vault:$T@agent-vault-proxy.agent-vault.svc:17323" \
+  git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
+check                                                                                                  # exit=0
 # Infisical UI: revoke session revoke-check, then
-coder ssh ws1 -- "HTTPS_PROXY='$P' git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=\$?"  # exit=128
-unset P
+check                                                                                                  # exit=128
+unset ST; unset -f check
 ```
 
 #### Rollback
 
-Undo [Spec: workspace egress](https://github.com/jangroth/homekube/issues/89) in this order, each step merged before the next, so workspaces never lose a path they still use:
+Undo homekube#89 (Spec: workspace egress) in this order, each step merged before the next, so workspaces never lose a path they still use:
 
 1. **Egress policy**: delete `coder-extras/networkpolicy-workspaces.yaml`. Workspaces get direct egress again.
 2. **Template**: drop the proxy, CA bundle, placeholders and OpenCode config from `manual/coder-templates/kubernetes/main.tf`, push it ([Coder](#coder-human-step) step 3) and `coder update` each workspace.
-3. **New Applications**: remove `aperture-egress` and the workspace parts of `agent-vault` (the `coder-workspaces` namespace in its NetworkPolicy, the `agent-vault-ca` ConfigMap, `agent-vault-session`), then the `coder-workspaces` bundle and session in Infisical.
+3. **Aperture egress and the workspace side of Agent Vault**: remove the `aperture-egress` Application, the `coder-workspaces` entry in `agent-vault/networkpolicy.yaml`, `coder-extras/agent-vault-ca-configmap.yaml` and the `agent-vault-session` InfisicalSecret in `coder-extras/infisicalsecrets.yaml`. Then delete the `coder-workspaces` bundle and session in Infisical.
 
 ---
 
