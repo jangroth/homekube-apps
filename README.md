@@ -685,6 +685,68 @@ Afterwards close the check PR and delete its branch: `gh pr close check/agent-va
 
 ---
 
+### Default-deny egress for workspaces (human step)
+
+NetworkPolicy `coder-workspaces/workspaces-egress` (`coder-extras/networkpolicy-workspaces.yaml`) selects every pod in the namespace and allows egress only to:
+
+| Destination | Pod port | For |
+|-------------|----------|-----|
+| `kube-system` kube-dns | 53 UDP/TCP | DNS |
+| `coder` coderd | 8443 | agent download, agent connection, DERP relay for `coder ssh` and the web terminal |
+| `agent-vault` proxy | 17323 | everything HTTPS outside the cluster (GitHub, registries) |
+| `aperture-egress` | 8080 | OpenCode → Aperture |
+
+Anything that skips the proxy fails, so Agent Vault is the only way out.
+
+Things to know:
+
+- Ports are container ports, not Service ports: Cilium's kube-proxy replacement translates Service and LB addresses before the policy check. That's also why coderd's access URL (LB VIP `192.168.86.248:443`) matches the coderd pod on 8443. If coderd's access URL or container port changes, update the policy.
+- No direct peer-to-peer: STUN and direct WireGuard paths are blocked, so `coder ssh` and the web terminal always go through coderd's DERP relay.
+- Tools that ignore `HTTPS_PROXY` fail at connect. That's intended: it surfaces them.
+- No ingress rules: the agent dials out to coderd, so nothing has to reach a workspace.
+
+**1. After merge.** ArgoCD syncs the policy into the `coder` Application's `coder-extras` source. It applies to running workspaces immediately, so they don't need a restart.
+
+**2. Checks** (`ws1` is any running workspace):
+
+```sh
+# The earlier checks still pass: the Verify and Checks blocks of
+# "Aperture egress Tailscale key", "OpenCode through the Aperture egress" and "GitHub from a workspace".
+# Token refresh has no checks yet: it moved to the minter of homekube#115 (Hermes drives Coder).
+
+# DNS and coder ssh (this command) work
+coder ssh ws1 -- 'getent hosts github.com >/dev/null; echo dns=$?'                                     # dns=0
+# UI: workspace → Terminal → `echo ok`                                                                # ok
+
+# Direct egress fails
+coder ssh ws1 -- 'curl --noproxy "*" -m 5 -s -o /dev/null -w "%{http_code}\n" https://github.com; echo exit=$?'   # 000, exit=28
+coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy timeout 15 \
+  git clone -q https://github.com/jangroth/agent-sandbox /tmp/direct; echo exit=$?'                  # exit=124
+coder ssh ws1 -- 'curl -m 5 -sk -o /dev/null -w "%{http_code}\n" https://kubernetes.default.svc; echo exit=$?'  # 000, exit=28
+```
+
+Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. To check it without cutting off every workspace, use a throwaway session on the same bundle: Infisical UI → Agent Vault → Create Session on bundle `coder-workspaces` (as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 1), label `revoke-check`, expiry 1 hour. The token goes over stdin, so it doesn't show up in `ps`.
+
+```sh
+read -s "ST?Throwaway session token: "; echo
+check() { printf '%s\n' "$ST" | coder ssh ws1 -- 'read -r T; HTTPS_PROXY="http://x-agent-vault:$T@agent-vault-proxy.agent-vault.svc:17323" \
+  git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
+check                                                                                                  # exit=0
+# Infisical UI: revoke session revoke-check, then
+check                                                                                                  # exit=128
+unset ST; unset -f check
+```
+
+#### Rollback
+
+Undo homekube#89 (Spec: workspace egress) in this order, each step merged before the next, so workspaces never lose a path they still use:
+
+1. **Egress policy**: delete `coder-extras/networkpolicy-workspaces.yaml`. Workspaces get direct egress again.
+2. **Template**: drop the proxy, CA bundle, placeholders and OpenCode config from `manual/coder-templates/kubernetes/main.tf`, push it ([Coder](#coder-human-step) step 3) and `coder update` each workspace.
+3. **Aperture egress and the workspace side of Agent Vault**: remove the `aperture-egress` Application, the `coder-workspaces` entry in `agent-vault/networkpolicy.yaml`, `coder-extras/agent-vault-ca-configmap.yaml` and the `agent-vault-session` InfisicalSecret in `coder-extras/infisicalsecrets.yaml`. Then delete the `coder-workspaces` bundle and session in Infisical.
+
+---
+
 ### Renovate PAT (human step)
 
 `.github/workflows/renovate.yml` needs a `RENOVATE_TOKEN` repo secret to open PRs — not creatable by automation.
