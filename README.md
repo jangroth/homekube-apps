@@ -725,12 +725,12 @@ coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy timeout 15 \
 coder ssh ws1 -- 'curl -m 5 -sk -o /dev/null -w "%{http_code}\n" https://kubernetes.default.svc; echo exit=$?'  # 000, exit=28
 ```
 
-Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. To check it without cutting off every workspace, use a throwaway session on the same bundle: Infisical UI → Agent Vault → Create Session on bundle `coder-workspaces` (as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 1), label `revoke-check`, expiry 1 hour. The token goes over stdin, so it doesn't show up in `ps`.
+Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. To check it without cutting off every workspace, use a throwaway session on the same bundle: Infisical UI → Agent Vault → Create Session on bundle `coder-workspaces` (as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 1), label `revoke-check`, expiry 1 hour. The token goes over stdin, so it doesn't show up in `ps`. Both proxy variables are set because git prefers the workspace's lower-case `https_proxy` (the shared session). Run the block line by line: pasted whole, `read -s` swallows the lines after it.
 
 ```sh
 read -s "ST?Throwaway session token: "; echo
-check() { printf '%s\n' "$ST" | coder ssh ws1 -- 'read -r T; HTTPS_PROXY="http://x-agent-vault:$T@agent-vault-proxy.agent-vault.svc:17323" \
-  git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
+check() { printf '%s\n' "$ST" | coder ssh ws1 -- 'read -r T; P="http://x-agent-vault:$T@agent-vault-proxy.agent-vault.svc:17323"; \
+  HTTPS_PROXY=$P https_proxy=$P git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
 check                                                                                                  # exit=0
 # Infisical UI: revoke session revoke-check, then
 check                                                                                                  # exit=128
