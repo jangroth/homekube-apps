@@ -45,6 +45,7 @@
     ]
   },
   "automerge": false,
+  "rebaseWhen": "behind-base-branch",
   "labels": ["dependencies"],
   "assignees": ["jangroth"],
   "prConcurrentLimit": 5,
