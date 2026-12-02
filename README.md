@@ -350,9 +350,9 @@ One-time, homekube#124 (Agent Vault's proxy token from Infisical). ArgoCD's prun
 
 ### Coder (human step)
 
-Coder ([spec 011](https://github.com/jangroth/homekube/blob/main/docs/archive/specs/011-coder-install.md)) needs bootstrap secrets, two owner accounts, its template pushed by hand, and a backup before every version bump.
+Coder ([spec 011](https://github.com/jangroth/homekube/blob/main/docs/archive/specs/011-coder-install.md)) needs bootstrap secrets, two owner accounts, a template-push user, and a backup before every version bump.
 
-**1. Secrets.** Coder's three Secrets come from Infisical project `coder` (`applications/wave-03-apps/coder-extras/infisicalsecrets.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` in all three InfisicalSecrets to `coder` from its `terraform output identity_ids`. The Dex client secret is in both Coder's and Dex's projects; it changes as [Dex](#dex-human-step) Rotation describes.
+**1. Secrets.** Coder's four Secrets come from Infisical project `coder` (`applications/wave-03-apps/coder-extras/infisicalsecrets.yaml`), whose project and machine identity come from `homekube-main`'s `terraform/infisical/`. If Infisical was rebuilt empty rather than restored, set `identityId` in all four InfisicalSecrets to `coder` from its `terraform output identity_ids`. The Dex client secret is in both Coder's and Dex's projects; it changes as [Dex](#dex-human-step) Rotation describes.
 
 Infisical UI (`https://192.168.86.247`) → project `coder` → Production, one folder per Secret:
 
@@ -361,12 +361,13 @@ Infisical UI (`https://192.168.86.247`) → project `coder` → Production, one 
 | `/coder` | `CODER_PG_CONNECTION_URL`, `CODER_OIDC_CLIENT_SECRET` (= `DEX_CLIENT_SECRET`) | `coder/coder-secrets` |
 | `/postgres` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `coder/postgres-credentials` |
 | `/agent-vault-session` | `HTTPS_PROXY` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 2) | `coder-workspaces/agent-vault-session` |
+| `/template-push` | `CODER_SESSION_TOKEN` (step 3) | `coder/template-push-token` |
 
 Coder and Postgres restart within about a minute of a change (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`). Postgres reads `POSTGRES_PASSWORD` only when it initialises an empty volume; on an existing volume, the password changes with `ALTER USER` (rotation below). A volume restored from backup keeps the backup's password: if Infisical's differs, `ALTER USER` to Infisical's value.
 
-Infisical holds the only copy of these values, covered by its daily backup; none goes in the password manager. Each can be regenerated: the Postgres password with `ALTER USER` (local connections in the pod are trusted), the OIDC secret as Dex's Rotation describes, the session with a new one.
+Infisical holds the only copy of these values, covered by its daily backup; none goes in the password manager. Each can be regenerated: the Postgres password with `ALTER USER` (local connections in the pod are trusted), the OIDC secret as Dex's Rotation describes, the session with a new one, the push token as step 3 describes.
 
-**Rebuild** (empty volume). Generate, fill the three folders, and enter the OIDC secret in Dex's `/coder-client` too:
+**Rebuild** (empty volume). Generate, fill the `/coder` and `/postgres` folders, and enter the OIDC secret in Dex's `/coder-client` too:
 
 ```sh
 PGPW=$(openssl rand -hex 24); OIDC=$(openssl rand -hex 32)
@@ -397,7 +398,7 @@ unset PGPW
 **Verify** after any change: the Secrets are owned by their InfisicalSecrets. The identity's isolation is checked once per Terraform apply, not here (`homekube-main` README, "Infisical configuration (human step)"). If a Secret is missing while its InfisicalSecret reports synced, restart the operator (homekube#132 (deleted Secret not recreated)): `kubectl -n infisical-operator rollout restart deploy/infisical-controller-manager`.
 
 ```sh
-for s in coder/coder-secrets coder/postgres-credentials coder-workspaces/agent-vault-session; do
+for s in coder/coder-secrets coder/postgres-credentials coder-workspaces/agent-vault-session coder/template-push-token; do
   kubectl -n ${s%/*} get infisicalsecret ${s#*/} -o jsonpath="${s}: {.status.conditions[*].status}{'\n'}"     # True True True
   kubectl -n ${s%/*} get secret ${s#*/} -o jsonpath="${s}: {.metadata.ownerReferences[*].kind}{'\n'}"         # InfisicalSecret only
 done
@@ -426,13 +427,28 @@ Then sign in with Dex and run the template smoke test (step 3).
    ```
 3. Log out, then **Sign in with Dex** as the daily user. Another Google account should get "Signups are disabled".
 
-**3. Template.** [`manual/coder-templates/kubernetes/`](manual/coder-templates/kubernetes/) is Coder state, not a Kubernetes object, so ArgoCD doesn't apply it. Change it in git first, merge, then push from `main`. Never edit it in the UI. A merged Renovate bump of its image also needs this push.
+**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. Change the template in git only; never edit it in the UI.
 
 ```sh
-cd manual/coder-templates/kubernetes
-coder templates push kubernetes --directory . --yes   # as an owner; the first push creates the template
-coder templates versions list kubernetes              # new version is active
+coder templates versions list kubernetes                    # newest version is active, created by template-pusher
+kubectl -n coder logs job/coder-template-push               # "nothing to push", or the push output
 ```
+
+A failed push fails the app's sync in ArgoCD, which retries a few times (coderd may still be starting after a rebuild).
+
+The Job pushes as `template-pusher`, a password user with role Template Admin, the least role that can push templates; service accounts are a Premium feature. Its token lives in Infisical `/template-push` (step 1) and nowhere else. Create the user once, as an owner, then mint a token straight into Infisical:
+
+```sh
+coder users create --username template-pusher --email template-pusher@homekube.local \
+  --login-type password --password "$(openssl rand -base64 36)"   # random, never recorded; the user only works through tokens
+coder users edit-roles template-pusher --roles template-admin
+coder tokens create --user template-pusher --name argocd-template-push --lifetime 8760h
+# → enter as CODER_SESSION_TOKEN in Infisical coder /template-push; clear the terminal afterwards
+```
+
+**Rotate** before the year is up: mint a new token as above, replace it in Infisical, then `coder tokens rm --user template-pusher <old-token-name>`. The Job reads the token only when it runs, so nothing restarts.
+
+On a fresh coderd, the first push creates the template, so no hand push is needed after a rebuild once the token is in Infisical.
 
 Existing workspaces keep their version until updated: `coder update <owner>/<workspace>` or **Update** in the UI. The home volume survives the update.
 
@@ -568,7 +584,7 @@ Things to know:
 - The NetworkPolicy covers pods only: Cilium still admits node and hostNetwork traffic by default.
 - `opencode run` exits 0 on an answer and 1 on an error (unknown model: Aperture's `no route found for model`; egress unreachable: `ECONNREFUSED` after about 11 retries).
 
-**1. After merge.** ArgoCD syncs the egress. Check the device `homekube-aperture-egress` appears in the Tailscale admin console with `tag:coder-workspaces`. Then push the template as in [Coder](#coder-human-step) step 3 and update the workspace (`coder update <workspace>`).
+**1. After merge.** ArgoCD syncs the egress. Check the device `homekube-aperture-egress` appears in the Tailscale admin console with `tag:coder-workspaces`. Check the template push landed ([Coder](#coder-human-step) step 3) and update the workspace (`coder update <workspace>`).
 
 **2. Checks** (`ws1` is any workspace on the new template version):
 
@@ -652,7 +668,7 @@ Things to know:
 - The proxy doesn't log passthrough requests at info, so registry traffic shows only in its TLS issuer (`CN=Infisical Agent Vault Proxy`).
 - The image has no Node.js, so npm isn't available yet; `NODE_EXTRA_CA_CERTS` and `NODE_USE_ENV_PROXY` are already set for when it is.
 
-**1. After merge.** ArgoCD syncs the ConfigMap and NetworkPolicy. Mint a token ([GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5) and set it as `GH_TOKEN_AGENT_SANDBOX` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) Rotation). Push the template as in [Coder](#coder-human-step) step 3 and update the workspace (`coder update <workspace>`).
+**1. After merge.** ArgoCD syncs the ConfigMap and NetworkPolicy. Mint a token ([GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5) and set it as `GH_TOKEN_AGENT_SANDBOX` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) Rotation). Check the template push landed ([Coder](#coder-human-step) step 3) and update the workspace (`coder update <workspace>`).
 
 **2. Checks** (`ws1` is any workspace on the new template version):
 
@@ -742,7 +758,7 @@ unset ST; unset -f check
 Undo homekube#89 (Spec: workspace egress) in this order, each step merged before the next, so workspaces never lose a path they still use:
 
 1. **Egress policy**: delete `coder-extras/networkpolicy-workspaces.yaml`. Workspaces get direct egress again.
-2. **Template**: drop the proxy, CA bundle, placeholders and OpenCode config from `manual/coder-templates/kubernetes/main.tf`, push it ([Coder](#coder-human-step) step 3) and `coder update` each workspace.
+2. **Template**: drop the proxy, CA bundle, placeholders and OpenCode config from `applications/wave-03-apps/coder-template/main.tf`, merge (ArgoCD pushes it, [Coder](#coder-human-step) step 3) and `coder update` each workspace.
 3. **Aperture egress and the workspace side of Agent Vault**: remove the `aperture-egress` Application, the `coder-workspaces` entry in `agent-vault/networkpolicy.yaml`, `coder-extras/agent-vault-ca-configmap.yaml` and the `agent-vault-session` InfisicalSecret in `coder-extras/infisicalsecrets.yaml`. Then delete the `coder-workspaces` bundle and session in Infisical.
 
 ---
