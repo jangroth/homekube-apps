@@ -17,7 +17,7 @@
       "customType": "regex",
       "description": "Coder template images, marked with a renovate comment above the image line",
       "managerFilePatterns": [
-        "/^manual/coder-templates/.+\\.tf$/"
+        "/^applications/.+\\.tf$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[^\\n]*\"[^\":]+:(?<currentValue>[^\"@]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\""
@@ -62,7 +62,7 @@
     {
       "description": "Only plain vX.Y.Z releases; skip rc, per-arch and desktop tags",
       "matchDatasources": ["docker"],
-      "matchDepNames": ["nousresearch/hermes-agent", "tailscale/tailscale", "ghcr.io/betterleaks/betterleaks", "infisical/infisical"],
+      "matchDepNames": ["nousresearch/hermes-agent", "tailscale/tailscale", "ghcr.io/betterleaks/betterleaks", "infisical/infisical", "ghcr.io/coder/coder"],
       "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/"
     },
     {
@@ -77,6 +77,12 @@
       "matchDepNames": ["tailscale/tailscale"],
       "groupName": "tailscale",
       "groupSlug": "tailscale"
+    },
+    {
+      "description": "The template push Job's CLI must match coderd, so the image moves with the chart",
+      "matchDepNames": ["coder", "ghcr.io/coder/coder"],
+      "groupName": "coder",
+      "groupSlug": "coder"
     },
     {
       "description": "Postgres/Redis majors need a manual data migration",
