@@ -36,9 +36,10 @@ spec:
               if /opt/coder templates pull "$TEMPLATE" /tmp/active --version active --yes >/dev/null \
                 && diff -r /tmp/active /tmp/new; then
                 echo "template $TEMPLATE: active version matches git, nothing to push"
-                exit 0
+              else
+                /opt/coder templates push "$TEMPLATE" --directory /tmp/new --message "Pushed by ArgoCD from homekube-apps" --yes
               fi
-              /opt/coder templates push "$TEMPLATE" --directory /tmp/new --message "Pushed by ArgoCD from homekube-apps" --yes
+              /opt/coder templates edit "$TEMPLATE" --default-ttl 2h --yes
           env:
             - name: TEMPLATE
               value: kubernetes

@@ -31,6 +31,12 @@ locals {
   }
   ca_bundle = "/etc/coder-ca/bundle.crt"
   model     = data.coder_parameter.model.value
+  repo      = data.coder_parameter.repo.value
+  # Delivered over coder ssh after create; never a parameter or pod env.
+  session_token_file = "/home/coder/.agent-vault/session-token"
+  proxy_env          = "/home/coder/.agent-vault/env.sh"
+  session_token_wait = 300
+  proxy_host         = "agent-vault-proxy.agent-vault.svc:17323"
   # In-cluster and coderd (CODER_ACCESS_URL) bypass Agent Vault.
   no_proxy = "localhost,127.0.0.1,.svc,.cluster.local,192.168.86.248"
   # Agent Vault overwrites this placeholder with the installation token.
@@ -39,6 +45,7 @@ locals {
   bot_name  = "homekube-agent[bot]"
   bot_email = "359748373+homekube-agent[bot]@users.noreply.github.com"
   static_env = {
+    BASH_ENV                = local.proxy_env # non-interactive bash, e.g. coder ssh <ws> -- <cmd>
     CURL_CA_BUNDLE          = local.ca_bundle
     GH_NO_UPDATE_NOTIFIER   = "1"
     GH_PROMPT_DISABLED      = "1"
@@ -93,6 +100,32 @@ data "coder_parameter" "model" {
   mutable      = true
 }
 
+data "coder_parameter" "repo" {
+  name         = "repo"
+  display_name = "Repository"
+  description  = "A jangroth repo with its own Agent Vault bundle, e.g. agent-sandbox; empty for a workspace without GitHub"
+  type         = "string"
+  default      = ""
+  mutable      = false
+  validation {
+    regex = "^([A-Za-z0-9][A-Za-z0-9._-]*)?$"
+    error = "Enter just the repo name, like agent-sandbox (no owner or URL), or leave it empty"
+  }
+}
+
+data "coder_parameter" "issue" {
+  name         = "issue"
+  display_name = "Issue"
+  description  = "The issue this workspace works on; empty for a hand-made workspace"
+  type         = "string"
+  default      = ""
+  mutable      = false
+  validation {
+    regex = "^[0-9]*$"
+    error = "Enter just the issue number, like 42, or leave it empty"
+  }
+}
+
 data "coder_parameter" "memory" {
   name         = "memory"
   display_name = "Memory limit"
@@ -112,6 +145,11 @@ data "coder_parameter" "memory" {
 resource "coder_agent" "main" {
   os   = "linux"
   arch = "arm64"
+
+  env = {
+    TASK_REPO  = local.repo
+    TASK_ISSUE = data.coder_parameter.issue.value
+  }
 
   metadata {
     display_name = "CPU"
@@ -134,6 +172,47 @@ resource "coder_agent" "main" {
     interval     = 60
     timeout      = 1
   }
+}
+
+# The session token arrives over coder ssh, which needs login while this waits.
+resource "coder_script" "session_token_and_clone" {
+  agent_id           = coder_agent.main.id
+  display_name       = "Agent Vault session token and clone"
+  run_on_start       = true
+  start_blocks_login = false
+  script             = <<-EOT
+    #!/bin/bash
+    set -euo pipefail
+    mkdir -p -m 700 "$(dirname ${local.session_token_file})"
+    cat >${local.proxy_env} <<'ENV'
+    if [ -s ${local.session_token_file} ]; then
+      HTTPS_PROXY="http://x-agent-vault:$(cat ${local.session_token_file})@${local.proxy_host}"
+      https_proxy="$HTTPS_PROXY"
+      export HTTPS_PROXY https_proxy
+    fi
+    ENV
+    for rc in ~/.bashrc ~/.profile; do
+      grep -qxF '. ${local.proxy_env}' "$rc" 2>/dev/null || echo '. ${local.proxy_env}' >>"$rc"
+    done
+
+    [ -n "${local.repo}" ] || exit 0
+
+    waited=0
+    until [ -s ${local.session_token_file} ]; do
+      if [ "$waited" -ge ${local.session_token_wait} ]; then
+        echo "no session token: ${local.session_token_file} not delivered within ${local.session_token_wait}s; deliver it, then restart the workspace" >&2
+        exit 1
+      fi
+      sleep 5
+      waited=$((waited + 5))
+    done
+    chmod 600 ${local.session_token_file}
+
+    . ${local.proxy_env}
+    if [ ! -d ~/${local.repo}/.git ]; then
+      git clone https://github.com/jangroth/${local.repo} ~/${local.repo}
+    fi
+  EOT
 }
 
 # Survives stop (no count); removed with the workspace.
@@ -237,19 +316,6 @@ resource "kubernetes_pod_v1" "main" {
       env {
         name  = "CODER_AGENT_TOKEN"
         value = coder_agent.main.token
-      }
-      # Session token only; the real GitHub token stays in Agent Vault. wget reads only the lower-case name.
-      dynamic "env" {
-        for_each = toset(["HTTPS_PROXY", "https_proxy"])
-        content {
-          name = env.value
-          value_from {
-            secret_key_ref {
-              name = "agent-vault-session"
-              key  = "HTTPS_PROXY"
-            }
-          }
-        }
       }
       dynamic "env" {
         for_each = local.static_env
