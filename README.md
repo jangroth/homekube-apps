@@ -360,7 +360,7 @@ Infisical UI (`https://192.168.86.247`) → project `coder` → Production, one 
 |------|------|-------------|
 | `/coder` | `CODER_PG_CONNECTION_URL`, `CODER_OIDC_CLIENT_SECRET` (= `DEX_CLIENT_SECRET`) | `coder/coder-secrets` |
 | `/postgres` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `coder/postgres-credentials` |
-| `/agent-vault-session` | `HTTPS_PROXY` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 2) | `coder-workspaces/agent-vault-session` |
+| `/agent-vault-session` | `HTTPS_PROXY` of the shared session no workspace reads any more; removed with #142 (token minter) | `coder-workspaces/agent-vault-session` |
 | `/template-push` | `CODER_SESSION_TOKEN` (step 3) | `coder/template-push-token` |
 
 Coder and Postgres restart within about a minute of a change (`syncConfig.resyncInterval` plus `secrets.infisical.com/auto-reload`). Postgres reads `POSTGRES_PASSWORD` only when it initialises an empty volume; on an existing volume, the password changes with `ALTER USER` (rotation below). A volume restored from backup keeps the backup's password: if Infisical's differs, `ALTER USER` to Infisical's value.
@@ -427,7 +427,7 @@ Then sign in with Dex and run the template smoke test (step 3).
    ```
 3. Log out, then **Sign in with Dex** as the daily user. Another Google account should get "Signups are disabled".
 
-**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. Change the template in git only; never edit it in the UI.
+**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. Then the Job sets the template's autostop to 2 h (`--default-ttl`), so a workspace orphaned by a Hermes restart stops on its own. Change the template in git only; never edit it in the UI.
 
 ```sh
 coder templates versions list kubernetes                    # newest version is active, created by template-pusher
@@ -620,31 +620,31 @@ docker run --rm -e LOG_LEVEL=debug -v "$PWD":/usr/src/app renovate/renovate \
 
 ### Agent Vault for workspaces (human step)
 
-Workspaces reach GitHub through the Agent Vault proxy (ADR-0012), which attaches the `homekube-agent` installation token; workspaces hold only a session token. One bundle and one session serve every workspace until per-task sessions arrive ([Spec: Hermes drives Coder](https://github.com/jangroth/homekube/issues/115)).
+Workspaces reach GitHub through the Agent Vault proxy (ADR-0012), which attaches the `homekube-agent` installation token; workspaces hold only a session token. Each repo has its own bundle, and each workspace its own session on its repo's bundle, delivered after the workspace is created ([Spec: Hermes drives Coder](https://github.com/jangroth/homekube/issues/115)).
 
-**1. Infisical UI** (default Agent Vault project, as for [Agent Vault proxy](#agent-vault-proxy-human-step)). The session token is shown once: keep the dialog open until step 2 has it in Infisical.
+**1. Infisical UI** (default Agent Vault project, as for [Agent Vault proxy](#agent-vault-proxy-human-step)), once per repo. For `agent-sandbox`:
 
 - **Global variable** `GH_TOKEN_AGENT_SANDBOX`: the installation token for `agent-sandbox`. Both services reference it, so one edit updates both.
-- **Access bundle** `coder-workspaces`, with services:
+- **Access bundle** `agent-sandbox`, named exactly like the repo (the template's `repo` parameter and `task workspace-session` look it up by that name), with services:
   - `github-git`: host `github.com`, methods `GET`, `POST`, no paths. Basic credential: username `x-access-token`, password `{{GH_TOKEN_AGENT_SANDBOX}}`.
   - `github-api`: host `api.github.com`, methods `GET`, `POST`, `PATCH`, `PUT`, `DELETE`, no paths. Bearer credential: header `Authorization`, prefix `Bearer`, value `{{GH_TOKEN_AGENT_SANDBOX}}`.
-- **Session**: Create Session → Your Own Sandbox → Create Now. Bundle `coder-workspaces`, no services or skills, label `coder-workspaces-<YYYY-MM-DD>` so rotations can be told apart, expiry **Never** (the default is 7 days).
+- **Grants**: none yet. As Agent Vault Admin you mint sessions on every bundle without a grant. Hermes's machine identity is granted the repo bundles with #143 (Hermes's own GitHub access).
 
-**2. Enter the session in Infisical** (in a terminal; `read -s` needs a tty). It syncs into `coder-workspaces/agent-vault-session` ([Coder](#coder-human-step) step 1).
+The bundle `coder-workspaces` and its session in Infisical `coder` `/agent-vault-session` no longer reach any workspace; #142 (token minter) removes them.
+
+**2. A session token for a workspace.** Create the workspace with `repo` set; its startup waits five minutes for `~/.agent-vault/session-token` and fails with `no session token` if it doesn't arrive. A token delivered later is picked up only after a restart (`coder restart ws1`). From the root repo on darth, logged in to Infisical as yourself (`infisical login --domain https://192.168.86.247`, once):
 
 ```sh
-# The session token is the password half of the workspace's HTTPS_PROXY URL.
-read -s "ST?Session token: "; echo
-printf '%s' "http://x-agent-vault:${ST}@agent-vault-proxy.agent-vault.svc:17323" | pbcopy
-unset ST
+coder create ws1 --template kubernetes --parameter repo=agent-sandbox --yes
+task workspace-session -- ws1 agent-sandbox   # 12 h session on bundle agent-sandbox; its token is written to the workspace over coder ssh
 ```
 
-Infisical UI → project `coder` → Production → path `/agent-vault-session` → key `HTTPS_PROXY`, value pasted from the clipboard. Clear it afterwards: `pbcopy </dev/null`.
+The token never becomes a Coder parameter or pod env: the template's startup builds `HTTPS_PROXY` from the file, for commands run over `coder ssh` (`BASH_ENV`) and for terminals (`.bashrc`). A workspace with `repo` empty starts without waiting; give it a session token the same way later, and new shells pick it up.
 
 #### Rotation
 
 - **GitHub token**: set `GH_TOKEN_AGENT_SANDBOX` to a token minted as in [GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5. The proxy picks it up within one poll interval (60s); workspaces are untouched.
-- **Session**, make-before-break: create a new session on bundle `coder-workspaces` (step 1), update `HTTPS_PROXY` (step 2), and recreate running workspaces. Once a new workspace's git operation shows `brokered`, revoke the old session. Revoking cuts every workspace off from GitHub, which is also the kill switch.
+- **Session**: run `task workspace-session` again; the new session token reaches new shells, and the old session expires after 12 h. Revoke one early on the Sessions page (label `workspace-<workspace>`); that cuts the workspace off from GitHub, the kill switch.
 
 ---
 
@@ -652,7 +652,7 @@ Infisical UI → project `coder` → Production → path `/agent-vault-session` 
 
 A workspace delivers work as a PR through the Agent Vault proxy. The Coder template sets:
 
-- `HTTPS_PROXY` (and `https_proxy`) from `coder-workspaces/agent-vault-session`, the session token only. `NO_PROXY` exempts localhost, `.svc`, `.cluster.local` and coderd's access URL, so coderd and in-cluster Services (the Aperture egress, plain HTTP) are reached directly. No `HTTP_PROXY`: plain-HTTP destinations aren't proxied.
+- `HTTPS_PROXY` (and `https_proxy`) built from the session-token file `~/.agent-vault/session-token` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 2), the session token only. `NO_PROXY` exempts localhost, `.svc`, `.cluster.local` and coderd's access URL, so coderd and in-cluster Services (the Aperture egress, plain HTTP) are reached directly. No `HTTP_PROXY`: plain-HTTP destinations aren't proxied.
 - One CA bundle (`/etc/coder-ca/bundle.crt`: system CAs, homekube-ca, Agent Vault's CA from ConfigMap `coder-workspaces/agent-vault-ca`) in every CA variable the image's tools read.
 - Placeholders, no credential helper: `GH_TOKEN=agent-vault-github`, and git rewrites `https://github.com/` to carry the same placeholder (`GIT_CONFIG_*` env, so `.git/config` keeps the plain URL). Agent Vault replaces both with the installation token.
 - Git identity `homekube-agent[bot]` with the bot's noreply email.
@@ -741,16 +741,16 @@ coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy timeout 15 \
 coder ssh ws1 -- 'curl -m 5 -sk -o /dev/null -w "%{http_code}\n" https://kubernetes.default.svc; echo exit=$?'  # 000, exit=28
 ```
 
-Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. To check it without cutting off every workspace, use a throwaway session on the same bundle: Infisical UI → Agent Vault → Create Session on bundle `coder-workspaces` (as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 1), label `revoke-check`, expiry 1 hour. The token goes over stdin, so it doesn't show up in `ps`. Both proxy variables are set because git prefers the workspace's lower-case `https_proxy` (the shared session). Run the block line by line: pasted whole, `read -s` swallows the lines after it.
+Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. Each workspace has its own session, so the check revokes only `ws1`'s. Run it from the root repo; the session ID is in the task's output and on the Sessions page (label `workspace-ws1`).
 
 ```sh
-read -s "ST?Throwaway session token: "; echo
-check() { printf '%s\n' "$ST" | coder ssh ws1 -- 'read -r T; P="http://x-agent-vault:$T@agent-vault-proxy.agent-vault.svc:17323"; \
-  HTTPS_PROXY=$P https_proxy=$P git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
-check                                                                                                  # exit=0
-# Infisical UI: revoke session revoke-check, then
-check                                                                                                  # exit=128
-unset ST; unset -f check
+check() { coder ssh ws1 -- 'git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
+task workspace-session -- ws1 agent-sandbox     # prints the session ID
+check                                           # exit=0
+infisical agent-vault sessions revoke <session-id> --domain https://192.168.86.247
+check                                           # exit=128 within one poll interval (60s)
+task workspace-session -- ws1 agent-sandbox     # back to a working session
+unset -f check
 ```
 
 #### Rollback
