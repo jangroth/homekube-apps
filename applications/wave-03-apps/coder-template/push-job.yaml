@@ -31,18 +31,23 @@ spec:
             - /bin/sh
             - -ec
             - |
-              mkdir -p /tmp/new /tmp/active
+              mkdir -p /tmp/new
               cp -L /template/* /tmp/new/
-              if /opt/coder templates pull "$TEMPLATE" /tmp/active --version active --yes >/dev/null \
-                && diff -r /tmp/active /tmp/new; then
-                echo "template $TEMPLATE: active version matches git, nothing to push"
-              else
-                /opt/coder templates push "$TEMPLATE" --directory /tmp/new --message "Pushed by ArgoCD from homekube-apps" --yes
-              fi
-              /opt/coder templates edit "$TEMPLATE" --default-ttl 2h --yes
+              push() {  # <template> <mode>
+                rm -rf /tmp/active && mkdir /tmp/active
+                if /opt/coder templates pull "$1" /tmp/active --version active --yes >/dev/null \
+                  && diff -r /tmp/active /tmp/new; then
+                  echo "template $1: active version matches git, nothing to push"
+                else
+                  /opt/coder templates push "$1" --directory /tmp/new --variable "mode=$2" \
+                    --message "Pushed by ArgoCD from homekube-apps" --yes
+                fi
+              }
+              push kubernetes task
+              /opt/coder templates edit kubernetes --default-ttl 2h --yes
+              # Owner-driven; keeps Coder's default autostop.
+              push debug-workspace debug
           env:
-            - name: TEMPLATE
-              value: kubernetes
             - name: CODER_URL
               value: https://coder.coder.svc
             - name: CODER_SESSION_TOKEN

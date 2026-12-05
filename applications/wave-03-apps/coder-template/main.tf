@@ -13,6 +13,16 @@ terraform {
 
 provider "coder" {}
 
+# One value per template, passed by the push job.
+variable "mode" {
+  type    = string
+  default = "task"
+  validation {
+    condition     = contains(["task", "debug"], var.mode)
+    error_message = "mode is task or debug"
+  }
+}
+
 # In-cluster config from coderd's service account.
 provider "kubernetes" {}
 
@@ -31,7 +41,8 @@ locals {
   }
   ca_bundle = "/etc/coder-ca/bundle.crt"
   model     = data.coder_parameter.model.value
-  repo      = data.coder_parameter.repo.value
+  is_task   = var.mode == "task"
+  repo      = local.is_task ? data.coder_parameter.repo[0].value : ""
   # Delivered over coder ssh after create; never a parameter or pod env.
   session_token_file = "/home/coder/.agent-vault/session-token"
   proxy_env          = "/home/coder/.agent-vault/env.sh"
@@ -45,18 +56,7 @@ locals {
   bot_name  = "homekube-agent[bot]"
   bot_email = "359748373+homekube-agent[bot]@users.noreply.github.com"
   static_env = {
-    BASH_ENV                = local.proxy_env # non-interactive bash, e.g. coder ssh <ws> -- <cmd>
     CURL_CA_BUNDLE          = local.ca_bundle
-    GH_NO_UPDATE_NOTIFIER   = "1"
-    GH_PROMPT_DISABLED      = "1"
-    GH_TOKEN                = local.gh_placeholder
-    GIT_AUTHOR_EMAIL        = local.bot_email
-    GIT_AUTHOR_NAME         = local.bot_name
-    GIT_COMMITTER_EMAIL     = local.bot_email
-    GIT_COMMITTER_NAME      = local.bot_name
-    GIT_CONFIG_COUNT        = "1"
-    GIT_CONFIG_KEY_0        = "url.https://x-access-token:${local.gh_placeholder}@github.com/.insteadOf" # applied at request time; .git/config keeps the plain URL
-    GIT_CONFIG_VALUE_0      = "https://github.com/"
     GIT_SSL_CAINFO          = local.ca_bundle
     GIT_TERMINAL_PROMPT     = "0"
     NODE_EXTRA_CA_CERTS     = local.ca_bundle
@@ -66,6 +66,19 @@ locals {
     OPENCODE_CONFIG_CONTENT = local.opencode_config
     REQUESTS_CA_BUNDLE      = local.ca_bundle
     SSL_CERT_FILE           = local.ca_bundle
+  }
+  github_env = {
+    BASH_ENV              = local.proxy_env # non-interactive bash, e.g. coder ssh <ws> -- <cmd>
+    GH_NO_UPDATE_NOTIFIER = "1"
+    GH_PROMPT_DISABLED    = "1"
+    GH_TOKEN              = local.gh_placeholder
+    GIT_AUTHOR_EMAIL      = local.bot_email
+    GIT_AUTHOR_NAME       = local.bot_name
+    GIT_COMMITTER_EMAIL   = local.bot_email
+    GIT_COMMITTER_NAME    = local.bot_name
+    GIT_CONFIG_COUNT      = "1"
+    GIT_CONFIG_KEY_0      = "url.https://x-access-token:${local.gh_placeholder}@github.com/.insteadOf" # applied at request time; .git/config keeps the plain URL
+    GIT_CONFIG_VALUE_0    = "https://github.com/"
   }
   # Aperture ignores the key; the egress's tailnet identity authenticates.
   opencode_config = jsonencode({
@@ -101,28 +114,28 @@ data "coder_parameter" "model" {
 }
 
 data "coder_parameter" "repo" {
+  count        = local.is_task ? 1 : 0
   name         = "repo"
   display_name = "Repository"
-  description  = "A jangroth repo with its own Agent Vault bundle, e.g. agent-sandbox; empty for a workspace without GitHub"
+  description  = "A jangroth repo with its own Agent Vault bundle, e.g. agent-sandbox"
   type         = "string"
-  default      = ""
   mutable      = false
   validation {
-    regex = "^([A-Za-z0-9][A-Za-z0-9._-]*)?$"
-    error = "Enter just the repo name, like agent-sandbox (no owner or URL), or leave it empty"
+    regex = "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    error = "Enter just the repo name, like agent-sandbox (no owner or URL)"
   }
 }
 
 data "coder_parameter" "issue" {
+  count        = local.is_task ? 1 : 0
   name         = "issue"
   display_name = "Issue"
-  description  = "The issue this workspace works on; empty for a hand-made workspace"
+  description  = "The issue this workspace works on"
   type         = "string"
-  default      = ""
   mutable      = false
   validation {
-    regex = "^[0-9]*$"
-    error = "Enter just the issue number, like 42, or leave it empty"
+    regex = "^[0-9]+$"
+    error = "Enter just the issue number, like 42"
   }
 }
 
@@ -146,10 +159,10 @@ resource "coder_agent" "main" {
   os   = "linux"
   arch = "arm64"
 
-  env = {
+  env = local.is_task ? {
     TASK_REPO  = local.repo
-    TASK_ISSUE = data.coder_parameter.issue.value
-  }
+    TASK_ISSUE = data.coder_parameter.issue[0].value
+  } : {}
 
   metadata {
     display_name = "CPU"
@@ -176,6 +189,7 @@ resource "coder_agent" "main" {
 
 # The session token arrives over coder ssh, which needs login while this waits.
 resource "coder_script" "session_token_and_clone" {
+  count              = local.is_task ? 1 : 0
   agent_id           = coder_agent.main.id
   display_name       = "Agent Vault session token and clone"
   run_on_start       = true
@@ -194,8 +208,6 @@ resource "coder_script" "session_token_and_clone" {
     for rc in ~/.bashrc ~/.profile; do
       grep -qxF '. ${local.proxy_env}' "$rc" 2>/dev/null || echo '. ${local.proxy_env}' >>"$rc"
     done
-
-    [ -n "${local.repo}" ] || exit 0
 
     waited=0
     until [ -s ${local.session_token_file} ]; do
@@ -318,7 +330,7 @@ resource "kubernetes_pod_v1" "main" {
         value = coder_agent.main.token
       }
       dynamic "env" {
-        for_each = local.static_env
+        for_each = merge(local.static_env, local.is_task ? local.github_env : {})
         content {
           name  = env.key
           value = env.value
