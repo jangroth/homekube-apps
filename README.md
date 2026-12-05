@@ -427,10 +427,11 @@ Then sign in with Dex and run the template smoke test (step 3).
    ```
 3. Log out, then **Sign in with Dex** as the daily user. Another Google account should get "Signups are disabled".
 
-**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. Then the Job sets the template's autostop to 2 h (`--default-ttl`), so a workspace orphaned by a Hermes restart stops on its own. Change the template in git only; never edit it in the UI.
+**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. The Job pushes the same directory as two templates, set apart by the Terraform variable `mode`: `kubernetes` (`mode=task`, task workspaces Hermes creates) and `debug-workspace` (`mode=debug`, the owner's workspaces for inspecting the agent's environment: same image and egress, no `repo`, no session token, no GitHub). It then sets the task template's autostop to 2 h (`--default-ttl`), so a workspace orphaned by a Hermes restart stops on its own. Change the template in git only; never edit it in the UI.
 
 ```sh
 coder templates versions list kubernetes                    # newest version is active, created by template-pusher
+coder templates versions list debug-workspace               # same
 kubectl -n coder logs job/coder-template-push               # "nothing to push", or the push output
 ```
 
@@ -450,14 +451,14 @@ coder tokens create --user template-pusher --name argocd-template-push --lifetim
 
 On a fresh coderd, the first push creates the template, so no hand push is needed after a rebuild once the token is in Infisical.
 
-Existing workspaces keep their version until updated: `coder update <owner>/<workspace>` or **Update** in the UI. The home volume survives the update.
+Existing workspaces keep their version until updated: `coder update <owner>/<workspace>` or **Update** in the UI. The home volume survives the update. A workspace whose stored `repo` or `issue` no longer passes the template's validation (one created before both became required) can't be updated: delete it and create a new one, on `debug-workspace` if it was for inspecting.
 
 For daily use, log the CLI in as the daily user (`coder login`, then **Sign in with Dex**). `coder ssh <name>` only finds the logged-in user's workspaces; as another owner, use `<owner>/<name>`.
 
 Smoke test after a template change:
 
 ```sh
-coder create ws1 --template kubernetes --yes
+coder create ws1 --template debug-workspace --yes
 coder ssh ws1 -- 'echo hello > ~/persist.txt'
 coder stop ws1 --yes && coder start ws1 --yes
 coder ssh ws1 -- 'cat ~/persist.txt'                # hello
@@ -620,31 +621,36 @@ docker run --rm -e LOG_LEVEL=debug -v "$PWD":/usr/src/app renovate/renovate \
 
 ### Agent Vault for workspaces (human step)
 
-Workspaces reach GitHub through the Agent Vault proxy (ADR-0012), which attaches the `homekube-agent` installation token; workspaces hold only a session token. Each repo has its own bundle, and each workspace its own session on its repo's bundle, delivered after the workspace is created ([Spec: Hermes drives Coder](https://github.com/jangroth/homekube/issues/115)).
+Task workspaces reach GitHub through the Agent Vault proxy (ADR-0012), which attaches the `homekube-agent` installation token; a workspace holds only a session token. Each repo has its own bundle, and each task workspace its own session on its repo's bundle, which Hermes creates and delivers after creating the workspace (homekube#115 (Spec: Hermes drives Coder)). Debug workspaces get no session and no GitHub.
 
 **1. Infisical UI** (default Agent Vault project, as for [Agent Vault proxy](#agent-vault-proxy-human-step)), once per repo. For `agent-sandbox`:
 
 - **Global variable** `GH_TOKEN_AGENT_SANDBOX`: the installation token for `agent-sandbox`. Both services reference it, so one edit updates both.
-- **Access bundle** `agent-sandbox`, named exactly like the repo (the template's `repo` parameter and `task workspace-session` look it up by that name), with services:
+- **Access bundle** `agent-sandbox`, named exactly like the repo (sessions are minted on the bundle named by the workspace's `repo` parameter), with services:
   - `github-git`: host `github.com`, methods `GET`, `POST`, no paths. Basic credential: username `x-access-token`, password `{{GH_TOKEN_AGENT_SANDBOX}}`.
   - `github-api`: host `api.github.com`, methods `GET`, `POST`, `PATCH`, `PUT`, `DELETE`, no paths. Bearer credential: header `Authorization`, prefix `Bearer`, value `{{GH_TOKEN_AGENT_SANDBOX}}`.
 - **Grants**: none yet. As Agent Vault Admin you mint sessions on every bundle without a grant. Hermes's machine identity is granted the repo bundles with #143 (Hermes's own GitHub access).
 
 The bundle `coder-workspaces` and its session in Infisical `coder` `/agent-vault-session` no longer reach any workspace; #142 (token minter) removes them.
 
-**2. A session token for a workspace.** Create the workspace with `repo` set; its startup waits five minutes for `~/.agent-vault/session-token` and fails with `no session token` if it doesn't arrive. A token delivered later is picked up only after a restart (`coder restart ws1`). From the root repo on darth, logged in to Infisical as yourself (`infisical login --domain https://192.168.86.247`, once):
+**2. Check a task workspace by hand** (until `hermes-task` exists). Its startup waits five minutes for `~/.agent-vault/session-token` and fails with `no session token` if it doesn't arrive; a token delivered later is picked up only after a restart. The commands below do what Hermes will do: mint a short session as yourself and write its token over `coder ssh` stdin. They need the Infisical CLI on darth (`infisical login --domain https://192.168.86.247`, once). The project ID is that of the only Agent Vault project the open-source edition has (`GET /api/v1/projects?type=agent-vault` with `infisical user get token`); a rebuilt Infisical gets a new one. Run them line by line.
 
 ```sh
-coder create ws1 --template kubernetes --parameter repo=agent-sandbox --yes
-task workspace-session -- ws1 agent-sandbox   # 12 h session on bundle agent-sandbox; its token is written to the workspace over coder ssh
+coder create ws1 --template kubernetes --parameter repo=agent-sandbox --parameter issue=1 --yes
+export INFISICAL_DOMAIN=https://192.168.86.247
+S=$(infisical agent-vault sessions create --project-id b206793a-944f-432e-a721-2cb760c09045 \
+  --access-bundle agent-sandbox --ttl 1h --label check-ws1 --silent -o json)
+jq -j .token <<<"$S" | coder ssh ws1 -- 'umask 077 && mkdir -p ~/.agent-vault \
+  && cat >~/.agent-vault/session-token.new && mv ~/.agent-vault/session-token.new ~/.agent-vault/session-token'
+SID=$(jq -r .id <<<"$S"); unset S
 ```
 
-The token never becomes a Coder parameter or pod env: the template's startup builds `HTTPS_PROXY` from the file, for commands run over `coder ssh` (`BASH_ENV`) and for terminals (`.bashrc`). A workspace with `repo` empty starts without waiting; give it a session token the same way later, and new shells pick it up.
+The token never becomes a Coder parameter or pod env: the template's startup builds `HTTPS_PROXY` from the file, for commands run over `coder ssh` (`BASH_ENV`) and for terminals (`.bashrc`). Shells inside the workspace do export it, so don't dump `env` into logs. Revoke the check session afterwards: `infisical agent-vault sessions revoke "$SID"`.
 
 #### Rotation
 
 - **GitHub token**: set `GH_TOKEN_AGENT_SANDBOX` to a token minted as in [GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5. The proxy picks it up within one poll interval (60s); workspaces are untouched.
-- **Session**: run `task workspace-session` again; the new session token reaches new shells, and the old session expires after 12 h. Revoke one early on the Sessions page (label `workspace-<workspace>`); that cuts the workspace off from GitHub, the kill switch.
+- **Session**: one per task, revoked by Hermes when the task ends. Revoke one early on the Sessions page; that cuts its workspace off from GitHub, the kill switch.
 
 ---
 
@@ -668,9 +674,9 @@ Things to know:
 - The proxy doesn't log passthrough requests at info, so registry traffic shows only in its TLS issuer (`CN=Infisical Agent Vault Proxy`).
 - The image has no Node.js, so npm isn't available yet; `NODE_EXTRA_CA_CERTS` and `NODE_USE_ENV_PROXY` are already set for when it is.
 
-**1. After merge.** ArgoCD syncs the ConfigMap and NetworkPolicy. Mint a token ([GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5) and set it as `GH_TOKEN_AGENT_SANDBOX` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) Rotation). Check the template push landed ([Coder](#coder-human-step) step 3) and update the workspace (`coder update <workspace>`).
+**1. After merge.** ArgoCD syncs the ConfigMap and NetworkPolicy. Mint a token ([GitHub App `homekube-agent`](#github-app-homekube-agent-and-agent-sandbox-human-step) step 5) and set it as `GH_TOKEN_AGENT_SANDBOX` ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) Rotation). Check the template push landed ([Coder](#coder-human-step) step 3) and create a task workspace with a session token ([Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 2).
 
-**2. Checks** (`ws1` is any workspace on the new template version):
+**2. Checks** (`ws1` is a task workspace with a session token, as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 2):
 
 ```sh
 # Clone, branch push, PR as the bot
@@ -681,7 +687,7 @@ gh pr view check/agent-vault -R jangroth/agent-sandbox --json commits --jq '.com
 
 # Both GitHub services broker
 kubectl -n agent-vault logs deploy/agent-vault-proxy --since=10m \
-  | jq -r 'select(.accessBundle=="coder-workspaces" and .decision=="brokered") | .service' | sort -u  # github-api, github-git
+  | jq -r 'select(.accessBundle=="agent-sandbox" and .decision=="brokered") | .service' | sort -u  # github-api, github-git
 
 # The default branch refuses the push
 coder ssh ws1 -- 'cd ~/agent-sandbox && git push origin HEAD:main; echo exit=$?'                     # GH013 ruleset, exit=1
@@ -739,17 +745,22 @@ coder ssh ws1 -- 'curl --noproxy "*" -m 5 -s -o /dev/null -w "%{http_code}\n" ht
 coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy timeout 15 \
   git clone -q https://github.com/jangroth/agent-sandbox /tmp/direct; echo exit=$?'                  # exit=124
 coder ssh ws1 -- 'curl -m 5 -sk -o /dev/null -w "%{http_code}\n" https://kubernetes.default.svc; echo exit=$?'  # 000, exit=28
+
+# A debug workspace reaches Aperture but not GitHub
+coder create dbg1 --template debug-workspace --yes
+coder ssh dbg1 -- 'curl -s -o /dev/null -w "%{http_code}\n" http://aperture-egress.aperture-egress.svc/v1/models'  # 200
+coder ssh dbg1 -- 'echo "HTTPS_PROXY=${HTTPS_PROXY:-unset}"; timeout 15 git ls-remote -q https://github.com/jangroth/agent-sandbox; echo exit=$?'  # unset, exit=124
+coder delete dbg1 --yes
 ```
 
-Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. Each workspace has its own session, so the check revokes only `ws1`'s. Run it from the root repo; the session ID is in the task's output and on the Sessions page (label `workspace-ws1`).
+Revoking a session cuts a workspace off from GitHub, and with direct egress blocked there's no other way out. Each task workspace has its own session, so the check revokes only `ws1`'s: give it one as in [Agent Vault for workspaces](#agent-vault-for-workspaces-human-step) step 2, in the same shell, which leaves its ID in `$SID`.
 
 ```sh
+export INFISICAL_DOMAIN=https://192.168.86.247
 check() { coder ssh ws1 -- 'git ls-remote https://github.com/jangroth/agent-sandbox HEAD >/dev/null; echo exit=$?'; }
-task workspace-session -- ws1 agent-sandbox     # prints the session ID
-check                                           # exit=0
-infisical agent-vault sessions revoke <session-id> --domain https://192.168.86.247
-check                                           # exit=128 within one poll interval (60s)
-task workspace-session -- ws1 agent-sandbox     # back to a working session
+check                                                      # exit=0
+infisical agent-vault sessions revoke "$SID"
+check                                                      # exit=128 within one poll interval (60s)
 unset -f check
 ```
 
