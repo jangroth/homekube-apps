@@ -458,7 +458,7 @@ For daily use, log the CLI in as the daily user (`coder login`, then **Sign in w
 Smoke test after a template change:
 
 ```sh
-coder create ws1 --template debug-workspace --yes
+coder create ws1 --template debug-workspace --use-parameter-defaults --yes
 coder ssh ws1 -- 'echo hello > ~/persist.txt'
 coder stop ws1 --yes && coder start ws1 --yes
 coder ssh ws1 -- 'cat ~/persist.txt'                # hello
@@ -626,7 +626,7 @@ Task workspaces reach GitHub through the Agent Vault proxy (ADR-0012), which att
 **1. Infisical UI** (default Agent Vault project, as for [Agent Vault proxy](#agent-vault-proxy-human-step)), once per repo. For `agent-sandbox`:
 
 - **Global variable** `GH_TOKEN_AGENT_SANDBOX`: the installation token for `agent-sandbox`. Both services reference it, so one edit updates both.
-- **Access bundle** `agent-sandbox`, named exactly like the repo (sessions are minted on the bundle named by the workspace's `repo` parameter), with services:
+- **Access bundle** `agent-sandbox`, named exactly like the repo (sessions are minted on the bundle named by the workspace's `repo` parameter), with these services attached. A service can sit in several bundles; one the bundle lacks is passed through unlogged, so GitHub sees the placeholder and answers 401:
   - `github-git`: host `github.com`, methods `GET`, `POST`, no paths. Basic credential: username `x-access-token`, password `{{GH_TOKEN_AGENT_SANDBOX}}`.
   - `github-api`: host `api.github.com`, methods `GET`, `POST`, `PATCH`, `PUT`, `DELETE`, no paths. Bearer credential: header `Authorization`, prefix `Bearer`, value `{{GH_TOKEN_AGENT_SANDBOX}}`.
 - **Grants**: none yet. As Agent Vault Admin you mint sessions on every bundle without a grant. Hermes's machine identity is granted the repo bundles with #143 (Hermes's own GitHub access).
@@ -636,7 +636,7 @@ The bundle `coder-workspaces` and its session in Infisical `coder` `/agent-vault
 **2. Check a task workspace by hand** (until `hermes-task` exists). Its startup waits five minutes for `~/.agent-vault/session-token` and fails with `no session token` if it doesn't arrive; a token delivered later is picked up only after a restart. The commands below do what Hermes will do: mint a short session as yourself and write its token over `coder ssh` stdin. They need the Infisical CLI on darth (`infisical login --domain https://192.168.86.247`, once). The project ID is that of the only Agent Vault project the open-source edition has (`GET /api/v1/projects?type=agent-vault` with `infisical user get token`); a rebuilt Infisical gets a new one. Run them line by line.
 
 ```sh
-coder create ws1 --template kubernetes --parameter repo=agent-sandbox --parameter issue=1 --yes
+coder create ws1 --template kubernetes --parameter repo=agent-sandbox --parameter issue=1 --use-parameter-defaults --yes
 export INFISICAL_DOMAIN=https://192.168.86.247
 S=$(infisical agent-vault sessions create --project-id b206793a-944f-432e-a721-2cb760c09045 \
   --access-bundle agent-sandbox --ttl 1h --label check-ws1 --silent -o json)
@@ -747,7 +747,7 @@ coder ssh ws1 -- 'env -u HTTPS_PROXY -u https_proxy timeout 15 \
 coder ssh ws1 -- 'curl -m 5 -sk -o /dev/null -w "%{http_code}\n" https://kubernetes.default.svc; echo exit=$?'  # 000, exit=28
 
 # A debug workspace reaches Aperture but not GitHub
-coder create dbg1 --template debug-workspace --yes
+coder create dbg1 --template debug-workspace --use-parameter-defaults --yes
 coder ssh dbg1 -- 'curl -s -o /dev/null -w "%{http_code}\n" http://aperture-egress.aperture-egress.svc/v1/models'  # 200
 coder ssh dbg1 -- 'echo "HTTPS_PROXY=${HTTPS_PROXY:-unset}"; timeout 15 git ls-remote -q https://github.com/jangroth/agent-sandbox; echo exit=$?'  # unset, exit=124
 coder delete dbg1 --yes
