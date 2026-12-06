@@ -121,7 +121,8 @@ data "coder_parameter" "repo" {
   type         = "string"
   mutable      = false
   validation {
-    regex = "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    # Template import plans with an empty value; no default still makes it required.
+    regex = "^([A-Za-z0-9][A-Za-z0-9._-]*)?$"
     error = "Enter just the repo name, like agent-sandbox (no owner or URL)"
   }
 }
@@ -134,7 +135,7 @@ data "coder_parameter" "issue" {
   type         = "string"
   mutable      = false
   validation {
-    regex = "^[0-9]+$"
+    regex = "^[0-9]*$"
     error = "Enter just the issue number, like 42"
   }
 }
@@ -197,6 +198,7 @@ resource "coder_script" "session_token_and_clone" {
   script             = <<-EOT
     #!/bin/bash
     set -euo pipefail
+    [ -n "${local.repo}" ] || { echo "no repo: task workspaces need the repo parameter" >&2; exit 1; }
     mkdir -p -m 700 "$(dirname ${local.session_token_file})"
     cat >${local.proxy_env} <<'ENV'
     if [ -s ${local.session_token_file} ]; then
