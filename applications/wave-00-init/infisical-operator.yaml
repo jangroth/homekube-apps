@@ -21,7 +21,7 @@ spec:
   sources:
     - repoURL: https://dl.cloudsmith.io/public/infisical/helm-charts/helm/charts/
       chart: secrets-operator
-      targetRevision: 0.11.19
+      targetRevision: 0.11.20
       helm:
         values: |
           # Chart truncates names to 15 characters.
