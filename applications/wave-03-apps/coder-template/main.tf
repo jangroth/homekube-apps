@@ -29,7 +29,7 @@ provider "kubernetes" {}
 locals {
   namespace = "coder-workspaces"
   # renovate: datasource=docker depName=ghcr.io/jangroth/homekube-bakery/coder-workspace
-  image = "ghcr.io/jangroth/homekube-bakery/coder-workspace:0.3.7@sha256:9a56bee5e0b5ebb2c5fabd504618a2cd365df8bd6baf5741aacc313f92c974ac"
+  image = "ghcr.io/jangroth/homekube-bakery/coder-workspace:0.3.8@sha256:a96eab74d06b4f4b44dc3832b964db64e977feef007e6153a6f17b00cf79004e"
   labels = {
     "app.kubernetes.io/name"     = "coder-workspace"
     "app.kubernetes.io/instance" = "coder-${data.coder_workspace.me.id}"
