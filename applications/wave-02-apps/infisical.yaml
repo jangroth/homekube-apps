@@ -21,7 +21,7 @@ spec:
   sources:
     - repoURL: https://dl.cloudsmith.io/public/infisical/helm-charts/helm/charts/
       chart: infisical-standalone
-      targetRevision: 1.12.13
+      targetRevision: 1.12.17
       helm:
         values: |
           infisical:
