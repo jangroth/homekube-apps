@@ -5,6 +5,11 @@ on:
     - cron: '0 2 * * 1'  # Weekly, Monday 02:00 UTC; the only schedule, renovate.json sets none
   workflow_dispatch:
 
+# Any run picks up every release, so a pending run replaced by a newer one loses nothing.
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
 jobs:
   renovate:
     runs-on: ubuntu-latest
