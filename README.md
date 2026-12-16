@@ -427,15 +427,22 @@ Then sign in with Dex and run the template smoke test (step 3).
    ```
 3. Log out, then **Sign in with Dex** as the daily user. Another Google account should get "Signups are disabled".
 
-**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. The Job pushes the same directory as two templates, set apart by the Terraform variable `mode`: `kubernetes` (`mode=task`, task workspaces Hermes creates) and `debug-workspace` (`mode=debug`, the owner's workspaces for inspecting the agent's environment: same image and egress, no `repo`, no session token, no GitHub). It then sets the task template's autostop to 2 h (`--default-ttl`), so a workspace orphaned by a Hermes restart stops on its own. Change the template in git only; never edit it in the UI.
+**3. Template.** The template in [`applications/wave-03-apps/coder-template/`](applications/wave-03-apps/coder-template/) is Coder state, not a Kubernetes object. ArgoCD app `coder-template` packs it into a ConfigMap and, after each sync, runs the Job `coder-template-push`. The Job pulls the active version and pushes only if the files differ, since every push creates a new version even for identical files. Its ConfigMap name changes with the template, so a merge that touches the template, a Renovate image bump included, syncs the app and pushes. The Job pushes the same directory as two templates, set apart by the Terraform variable `mode`: `task-workspace` (`mode=task`, task workspaces Hermes creates) and `debug-workspace` (`mode=debug`, the owner's workspaces for inspecting the agent's environment: same image and egress, no `repo`, no session token, no GitHub). It then sets the task template's autostop to 2 h (`--default-ttl`), so a workspace orphaned by a Hermes restart stops on its own. Change the template in git only; never edit it in the UI.
 
 ```sh
-coder templates versions list kubernetes                    # newest version is active, created by template-pusher
+coder templates versions list task-workspace                # newest version is active, created by template-pusher
 coder templates versions list debug-workspace               # same
 kubectl -n coder logs job/coder-template-push               # "nothing to push", or the push output
 ```
 
 A failed push fails the app's sync in ArgoCD, which retries a few times (coderd may still be starting after a rebuild).
+
+**Renaming a template (human step).** The Job finds templates by name, and a push to an unknown name creates a new template. On a fresh cluster the Job creates both templates directly. To rename one on a running cluster, rename it in Coder before merging the new name, so the Job finds it there. Existing workspaces keep running, since they reference the template by ID. The task template was renamed from `kubernetes` this way:
+
+```sh
+coder templates edit kubernetes --name task-workspace --display-name "Task workspace" --yes
+coder templates list                                        # task-workspace and debug-workspace only
+```
 
 The Job pushes as `template-pusher`, a password user with role Template Admin, the least role that can push templates; service accounts are a Premium feature. Its token lives in Infisical `/template-push` (step 1) and nowhere else. Create the user once, as an owner, then mint a token straight into Infisical:
 
@@ -636,7 +643,7 @@ The bundle `coder-workspaces` and its session in Infisical `coder` `/agent-vault
 **2. Check a task workspace by hand** (until `hermes-task` exists). Its startup waits five minutes for `~/.agent-vault/session-token` and fails with `no session token` if it doesn't arrive; a token delivered later is picked up only after a restart. The commands below do what Hermes will do: mint a short session as yourself and write its token over `coder ssh` stdin. They need the Infisical CLI on darth (`infisical login --domain https://192.168.86.247`, once). The project ID is that of the only Agent Vault project the open-source edition has (`GET /api/v1/projects?type=agent-vault` with `infisical user get token`); a rebuilt Infisical gets a new one. Run them line by line.
 
 ```sh
-coder create ws1 --template kubernetes --parameter repo=agent-sandbox --parameter issue=1 --use-parameter-defaults --yes
+coder create ws1 --template task-workspace --parameter repo=agent-sandbox --parameter issue=1 --use-parameter-defaults --yes
 export INFISICAL_DOMAIN=https://192.168.86.247
 S=$(infisical agent-vault sessions create --project-id b206793a-944f-432e-a721-2cb760c09045 \
   --access-bundle agent-sandbox --ttl 1h --label check-ws1 --silent -o json)
