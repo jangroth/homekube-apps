@@ -67,9 +67,9 @@
       "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/"
     },
     {
-      "description": "Only plain X.Y.Z releases; skip per-arch and windows tags",
+      "description": "Only plain X.Y.Z releases; skip per-arch, windows and non-version tags",
       "matchDatasources": ["docker"],
-      "matchDepNames": ["infisical/cli"],
+      "matchDepNames": ["infisical/cli", "ghcr.io/jangroth/homekube-bakery/hermes"],
       "allowedVersions": "/^\\d+\\.\\d+\\.\\d+$/"
     },
     {
