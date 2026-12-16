@@ -10,7 +10,7 @@
         "/^applications/.+\\.yaml$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*tag: (?<currentValue>\\S+)"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*tag: (?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?"
       ]
     },
     {
@@ -63,13 +63,13 @@
     {
       "description": "Only plain vX.Y.Z releases; skip rc, per-arch and desktop tags",
       "matchDatasources": ["docker"],
-      "matchDepNames": ["nousresearch/hermes-agent", "tailscale/tailscale", "ghcr.io/betterleaks/betterleaks", "infisical/infisical", "ghcr.io/coder/coder"],
+      "matchDepNames": ["tailscale/tailscale", "ghcr.io/betterleaks/betterleaks", "infisical/infisical", "ghcr.io/coder/coder"],
       "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/"
     },
     {
-      "description": "Only plain X.Y.Z releases; skip per-arch and windows tags",
+      "description": "Only plain X.Y.Z releases; skip per-arch, windows and non-version tags",
       "matchDatasources": ["docker"],
-      "matchDepNames": ["infisical/cli"],
+      "matchDepNames": ["infisical/cli", "ghcr.io/jangroth/homekube-bakery/hermes"],
       "allowedVersions": "/^\\d+\\.\\d+\\.\\d+$/"
     },
     {

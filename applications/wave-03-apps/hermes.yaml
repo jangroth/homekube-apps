@@ -31,8 +31,9 @@ spec:
     helm:
       valuesObject:
         image:
-          # renovate: datasource=docker depName=nousresearch/hermes-agent
-          tag: v0.23.6
+          repository: ghcr.io/jangroth/homekube-bakery/hermes
+          # renovate: datasource=docker depName=ghcr.io/jangroth/homekube-bakery/hermes
+          tag: 0.2.15@sha256:8879b8bb84344bb7d5c51a5bfcc46c5d61f055246425edf1bc7aaf435cf9cc56
         tailscale:
           # renovate: datasource=docker depName=tailscale/tailscale
           tag: v1.104.7
