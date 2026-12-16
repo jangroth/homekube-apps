@@ -43,8 +43,8 @@ spec:
                     --message "Pushed by ArgoCD from homekube-apps" --yes
                 fi
               }
-              push kubernetes task
-              /opt/coder templates edit kubernetes --default-ttl 2h --yes
+              push task-workspace task
+              /opt/coder templates edit task-workspace --default-ttl 2h --yes
               # Owner-driven; keeps Coder's default autostop.
               push debug-workspace debug
           env:
@@ -83,7 +83,7 @@ spec:
       volumes:
         - name: template
           configMap:
-            name: coder-template-kubernetes
+            name: coder-template
         - name: homekube-ca
           configMap:
             name: homekube-ca

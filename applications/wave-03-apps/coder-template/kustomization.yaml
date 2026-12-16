@@ -7,6 +7,6 @@ resources:
 # The name hash changes with the template, so the app goes OutOfSync and the push hook runs.
 # Every template file must be listed here.
 configMapGenerator:
-  - name: coder-template-kubernetes
+  - name: coder-template
     files:
       - main.tf
