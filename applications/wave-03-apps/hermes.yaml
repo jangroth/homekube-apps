@@ -40,7 +40,7 @@ spec:
         stateExport:
           betterleaks:
             # renovate: datasource=docker depName=ghcr.io/betterleaks/betterleaks
-            tag: v1.10.1
+            tag: v2.0.3
         # Agent Vault proxy (spec 010); see README "Agent Vault proxy".
         agentVault:
           # SHA256 66:D6:6B:70:2E:CD:73:09:9E:5F:E9:BD:58:E8:F0:94:20:1F:7F:5B:43:5E:06:BC:77:C5:5E:1F:82:98:4F:5E
