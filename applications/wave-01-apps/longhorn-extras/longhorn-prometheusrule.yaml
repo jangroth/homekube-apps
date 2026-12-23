@@ -1,0 +1,24 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: longhorn-backup
+  namespace: longhorn-system
+  labels:
+    app.kubernetes.io/name: longhorn
+    release: prometheus
+spec:
+  groups:
+    - name: longhorn-backup
+      rules:
+        - alert: LonghornVolumeBackupStale
+          # daily-backup runs at 16:00 UTC: one missed run is ~48h, 36h leaves room for a slow run.
+          # Volumes outside the `daily` group report 0 (never backed up) and are excluded.
+          expr: longhorn_volume_last_backup_at > 0 and (time() - longhorn_volume_last_backup_at) > 36 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Longhorn volume {{ $labels.pvc_namespace }}/{{ $labels.pvc }} has no backup for over 36h.
+            description: >-
+              The daily-backup recurring job hasn't completed a backup of this volume for over 36h.
+              Check the latest `daily-backup` Job's logs in `longhorn-system` and the instance-manager logs for the volume's replicas.
