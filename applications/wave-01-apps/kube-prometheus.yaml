@@ -101,6 +101,11 @@ spec:
               use_pkce: true
               role_attribute_path: "email == 'jan.groth.de@gmail.com' && 'Admin' || 'Viewer'"
               auto_login: false
+            auth.anonymous:
+              enabled: true
+              org_role: Viewer
+            dashboards:
+              default_home_dashboard_path: /tmp/dashboards/k8s-resources-cluster.json
           extraSecretMounts:
             - name: grafana-tls
               secretName: grafana-tls
