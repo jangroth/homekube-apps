@@ -192,6 +192,9 @@ data:
         - ai-gateway:
             - icon: mdi-github
               href: https://github.com/jangroth/ai-gateway
+        - dashboard-tablet:
+            - icon: mdi-github
+              href: https://github.com/jangroth/dashboard-tablet
         - herminator:
             - icon: mdi-github
               href: https://github.com/jangroth/herminator
