@@ -800,9 +800,9 @@ gh workflow run renovate.yml --repo jangroth/homekube-apps
 
 ### Renovate automerge (human step)
 
-`renovate.json` automerges a few low-risk updates, labelled `automerge`, through GitHub's native auto-merge, which is a repo setting automation can't change:
+`renovate.json` automerges a few low-risk updates, labelled `automerge`, through GitHub's native auto-merge. It's a repo setting `RENOVATE_TOKEN` can't change, so a repo admin turns it on:
 
-1. Settings → General → Pull Requests → tick **Allow auto-merge**
+1. Settings → General → Pull Requests → tick **Allow auto-merge**, or `gh api -X PATCH repos/jangroth/homekube-apps -F allow_auto_merge=true`
 2. Check: `gh api repos/jangroth/homekube-apps --jq .allow_auto_merge` prints `true`
 
 The `main` ruleset requires up-to-date branches, so when one run opens several automerge PRs only one merges; the rest merge after Renovate rebases them on its next run.
