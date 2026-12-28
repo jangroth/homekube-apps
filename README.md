@@ -798,6 +798,15 @@ gh workflow run renovate.yml --repo jangroth/homekube-apps
 
 > Renovate's Dependency Dashboard issue is always created in this repo, not `jangroth/homekube` — Renovate has no option to target a different repo for it. Exception to the single-tracker convention: it's a bot-managed, self-rewriting status report, not a tracked task.
 
+### Renovate automerge (human step)
+
+`renovate.json` automerges a few low-risk updates, labelled `automerge`, through GitHub's native auto-merge, which is a repo setting automation can't change:
+
+1. Settings → General → Pull Requests → tick **Allow auto-merge**
+2. Check: `gh api repos/jangroth/homekube-apps --jq .allow_auto_merge` prints `true`
+
+The `main` ruleset requires up-to-date branches, so when one run opens several automerge PRs only one merges; the rest merge after Renovate rebases them on its next run.
+
 ---
 
 ## Nightly routine

@@ -45,6 +45,8 @@
     ]
   },
   "automerge": false,
+  "platformAutomerge": true,
+  "automergeStrategy": "merge-commit",
   "rebaseWhen": "behind-base-branch",
   "labels": ["dependencies"],
   "assignees": ["jangroth"],
@@ -91,6 +93,29 @@
       "matchDepNames": ["postgres", "redis"],
       "matchUpdateTypes": ["major"],
       "enabled": false
+    },
+    {
+      "description": "Automerge: CI-only patch and digest updates",
+      "matchFileNames": [".github/workflows/**"],
+      "matchUpdateTypes": ["patch", "digest"],
+      "automerge": true,
+      "addLabels": ["automerge"]
+    },
+    {
+      "description": "Automerge: homepage is stateless with no dependents, so patches go in after an upstream soak",
+      "matchDepNames": ["ghcr.io/gethomepage/homepage"],
+      "matchUpdateTypes": ["patch"],
+      "minimumReleaseAge": "3 days",
+      "automerge": true,
+      "addLabels": ["automerge"]
+    },
+    {
+      "description": "Automerge: a coder-workspace bump only reaches new workspaces; it is our own publish, so no soak",
+      "matchDatasources": ["docker"],
+      "matchDepNames": ["ghcr.io/jangroth/homekube-bakery/coder-workspace"],
+      "matchUpdateTypes": ["patch", "digest"],
+      "automerge": true,
+      "addLabels": ["automerge"]
     }
   ]
 }
