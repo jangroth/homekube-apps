@@ -29,7 +29,7 @@ GraphQL is blocked in cloud sessions, so `gh issue list` / `gh pr list` fail; us
 4. Exclude issues already in flight. An issue is in flight if an open PR's branch matches `auto/issue-<number>-*` or its body references it (e.g. `Closes jangroth/homekube#<number>` or `jangroth/homekube#<number>`).
 5. Pick one remaining issue at random. If none are eligible, exit cleanly with a summary of what was checked.
 6. Create a new branch named `auto/issue-<number>-<slug>` from `origin/main`.
-7. Implement the fix according to the rules in CLAUDE.md (App-of-Apps pattern, wave structure, Helm-values vs manifest ownership).
+7. Implement the fix following CLAUDE.md and the tracker repo's ADRs it points to: each app sits in a later wave than everything it depends on, and every new Application is listed in `applications/kustomization.yaml`.
 8. Run `kubectl kustomize applications/` to verify the manifests render.
-9. Open a PR with `Closes jangroth/homekube#<number>` in the body. Assign it to jangroth and mark it for human review. Do not auto-merge.
+9. Open a PR with `Closes jangroth/homekube#<number>` in the body. Assign it to jangroth and leave it open for jangroth to review and merge.
 10. Do not modify this file, `cloud-environment.md` or `scripts/cloud/setup.sh` unless the issue explicitly asks for it.
