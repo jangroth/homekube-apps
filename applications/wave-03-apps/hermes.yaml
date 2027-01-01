@@ -33,7 +33,7 @@ spec:
         image:
           repository: ghcr.io/jangroth/homekube-bakery/hermes
           # renovate: datasource=docker depName=ghcr.io/jangroth/homekube-bakery/hermes
-          tag: 0.2.26@sha256:db010384cdc9476dd053544a297c92b4f4effcfbbe30997ae4cb867355391ae5
+          tag: 0.2.28@sha256:1f6dc04fbccbbec43cfc253cacf31664f98edc21a2dbbbda6c2d65a784937751
         tailscale:
           # renovate: datasource=docker depName=tailscale/tailscale
           tag: v1.106.6
